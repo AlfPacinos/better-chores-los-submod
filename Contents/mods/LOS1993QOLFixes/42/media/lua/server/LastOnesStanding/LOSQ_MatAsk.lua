@@ -316,8 +316,12 @@ M.origNeed = M.origNeed or LOS.need
 if not M.needHooked then
     M.needHooked = true
     LOS.need = function(id, npc, key, label)
-        local chore = KEY_CHORE[key] or ("other:" .. tostring(key))
-        return M.ask(id, npc, key, label, chore)
+        -- M.context: set by LOSQ_ChoreHooks while a chore runs, so the question
+        -- names that chore and what its job needs
+        local ctx = M.context
+        if ctx and ctx.block and ctx.block(id) then return false end
+        local chore = (ctx and ctx.chore) or KEY_CHORE[key] or ("other:" .. tostring(key))
+        return M.ask(id, npc, key, label, chore, ctx and ctx.needs)
     end
 end
 
