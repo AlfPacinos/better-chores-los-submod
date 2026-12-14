@@ -8,6 +8,7 @@
 require "LastOnesStanding/LOS_Core"
 require "LastOnesStanding/LOS_Storage"
 require "LastOnesStanding/LOS_Orders"
+require "LastOnesStanding/LOSQ_BaseIndex"
 
 local LOS = LastOnesStanding
 local T = {}
@@ -96,9 +97,17 @@ local function floorAt(sq, test)
     return n
 end
 
--- How many of a kind the group has (litres for drinks): group storage, every other container in the
--- base (not private boxes or stoves), the floor inside the base and the woodpile
--- around each storage.
+-- The rest of the base is counted by the shared look over it (LOSQ_BaseIndex),
+-- spread over many frames.
+local Index = LOS.QBaseIndex
+if Index then
+    for key, test in pairs(TESTS) do Index.addCounter("target:" .. key, test) end
+end
+
+-- How many of a kind the group has (litres for drinks). The group's storage and
+-- the woodpile around it are counted now, since chores fill them; every other
+-- container in the base (not private boxes or stoves) and the floor inside the
+-- base come from the shared look, at most REFRESH_MS old.
 function T.count(key)
     local test = TESTS[key]
     if not test then return 0 end
@@ -107,48 +116,32 @@ function T.count(key)
     if c and now < c.untilMs then return c.n end
     local St = LOS.Storage
     local n, seenC, seenSq = 0, {}, {}
-    local floor = true
-    local function square(sq)
-        local k = sq:getX() .. "," .. sq:getY() .. "," .. sq:getZ()
-        if seenSq[k] then return end
-        seenSq[k] = true
-        if floor then n = n + floorAt(sq, test) end
-    end
+    local cell = getCell()
     for _, e in ipairs(St.containers and St.containers() or {}) do
         if e.c and not seenC[e.c] then
             seenC[e.c] = true
             n = n + countIn(e.c, test, 0)
         end
-        if floor and e.sq then
-            local cell = getCell()
+        if e.sq then
             for dx = -PILE, PILE do
                 for dy = -PILE, PILE do
                     local sq = cell:getGridSquare(e.sq:getX() + dx, e.sq:getY() + dy, e.sq:getZ())
-                    if sq then square(sq) end
+                    local k = sq and (sq:getX() .. "," .. sq:getY() .. "," .. sq:getZ())
+                    if sq and not seenSq[k] then
+                        seenSq[k] = true
+                        n = n + floorAt(sq, test)
+                    end
                 end
             end
         end
     end
-    local b = St.base and St.base()
-    if b and b.parts then
-        LOS.eachSquare(b.parts, function(sq)
-            square(sq)
-            local objs = sq:getObjects()
-            for i = 0, (objs and objs:size() or 0) - 1 do
-                local o = objs:get(i)
-                for ci = 0, o:getContainerCount() - 1 do
-                    local ct = o:getContainerByIndex(ci)
-                    if ct and not seenC[ct] then
-                        seenC[ct] = true
-                        local mark = St.markOf and St.markOf(o, ci)
-                        local private = type(mark) == "table" and mark.private
-                        local cooks = St.cooksIn and St.cooksIn(ct)
-                        if not private and not cooks then n = n + countIn(ct, test, 0) end
-                    end
-                end
-            end
-            return false
-        end)
+    local index = Index and Index.get()
+    local ck = "target:" .. key
+    for _, e in ipairs(index and index.containers or {}) do
+        if not seenC[e.c] and e.counts and e.counts[ck] then n = n + e.counts[ck] end
+    end
+    for k, counts in pairs(index and index.floor or {}) do
+        if not seenSq[k] and counts[ck] then n = n + counts[ck] end
     end
     cache[key] = { n = n, untilMs = now + COUNT_MS }
     return n

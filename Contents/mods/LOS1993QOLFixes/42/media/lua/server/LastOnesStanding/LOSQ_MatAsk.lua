@@ -9,6 +9,7 @@ require "LastOnesStanding/LOS_Core"
 require "LastOnesStanding/LOS_Storage"
 require "LastOnesStanding/LOS_Orders"
 require "LastOnesStanding/LOS_Wood"
+require "LastOnesStanding/LOSQ_BaseIndex"
 
 local LOS = LastOnesStanding
 local M = {}
@@ -32,7 +33,7 @@ function M.salvageAllowed()
     end
     return false
 end
-local BASE_CACHE_MS = 20000
+local BASE_CACHE_MS = 5000     -- the list is cheap now; only the empty check is redone
 
 M.TREE_NEAR = 100             -- trees further than this need the player's permission
 local TREE_SEARCH = 180       -- how far it looks for a tree (loaded squares only)
@@ -89,37 +90,21 @@ function M.useBase(chore)
     return c ~= nil and c.how == "base"
 end
 
--- Every container inside the base that isn't the group's storage, a private
--- box or a stove/oven. Group storage is searched by the chores already.
-local baseCache, baseAt, baseVer = nil, 0, -1
+-- Every container inside the base that isn't a private box or a stove/oven
+-- and has something in it. Taken from the shared look over the base
+-- (LOSQ_BaseIndex), which spreads the walk over many frames.
+local baseCache, baseAt = nil, 0
 function M.baseContainers()
     local now = getTimestampMs()
-    if baseCache and now < baseAt and baseVer == M.version then return baseCache end
-    local St = LOS.Storage
-    local b = St and St.base and St.base()
-    local out, seen = {}, {}
-    if b and b.parts then
-        LOS.eachSquare(b.parts, function(sq)
-            local objs = sq:getObjects()
-            for i = 0, (objs and objs:size() or 0) - 1 do
-                local o = objs:get(i)
-                for ci = 0, o:getContainerCount() - 1 do
-                    local c = o:getContainerByIndex(ci)
-                    if c and not seen[c] then
-                        seen[c] = true
-                        local mark = St.markOf and St.markOf(o, ci)
-                        local private = type(mark) == "table" and mark.private
-                        local cooks = St.cooksIn and St.cooksIn(c)
-                        if not private and not cooks and not c:isEmpty() then
-                            table.insert(out, { obj = o, c = c, sq = sq })
-                        end
-                    end
-                end
-            end
-            return false
-        end)
+    if baseCache and now < baseAt then return baseCache end
+    local out = {}
+    local index = LOS.QBaseIndex and LOS.QBaseIndex.get()
+    for _, e in ipairs(index and index.containers or {}) do
+        if not e.private and not e.cooks and e.obj:getSquare() and not e.c:isEmpty() then
+            out[#out + 1] = { obj = e.obj, c = e.c, sq = e.sq }
+        end
     end
-    baseCache, baseAt, baseVer = out, now + BASE_CACHE_MS, M.version
+    baseCache, baseAt = out, now + BASE_CACHE_MS
     return out
 end
 
