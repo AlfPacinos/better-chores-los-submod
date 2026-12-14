@@ -1,0 +1,7 @@
+name=Better Chores - A Last Ones Standing Submod
+id=LOS1993QOLFixes
+require=\LastOnesStanding1993
+description=Smarter base chores for survivors in Last Ones Standing - The 1993 Survivors: fuller hauls, the right place first, making room, no wasted trips, and moved bodies forgotten. Requires the original mod and must load after it.
+poster=poster.png
+modversion=2.0
+versionMin=42.21
