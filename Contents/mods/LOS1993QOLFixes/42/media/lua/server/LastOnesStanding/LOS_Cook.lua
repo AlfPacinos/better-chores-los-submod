@@ -52,10 +52,17 @@ local COOK_MAX_MS = 600000
 local XP_EACH = 3
 local KITCHEN = 6
 local MEAL_MIN, MEAL_MOST = 2, 4
+local SOON_DAYS = 3
 local FUEL_LOW, FUEL_TAKE = 60, 2
 local BUSY = { LOSLoot = true, ISBBQAddFuel = true, ISBBQLightFromLiterature = true, ISBBQToggle = true,
                ISAddItemInRecipe = true, ISTakeWaterAction = true, ISHandcraftAction = true, ISFluidTransferAction = true,
                ISItemSlotAddAction = true, ISItemSlotRemoveAction = true, ISGenericCraftStart = true }
+
+
+local function queue(a)
+    a.losJob = "cook"
+    ISTimedActionQueue.add(a)
+end
 local RACK_START_MS = 3000
 
 
@@ -445,21 +452,13 @@ local function forWateredBase(npc, r, base, cl)
 end
 
 
--- QOL log: what the cook picks, and how soon each spoils (same line not again for a minute)
-local qolSaid = {}
-local function qolPicks(npc, what, items)
-    local N = LOS.Needs
-    local parts = {}
-    for _, it in ipairs(items or {}) do
-        local d = (N and N.rawDaysLeft and instanceof(it, "Food")) and N.rawDaysLeft(it) or nil
-        parts[#parts + 1] = it:getType() .. ((d and d < 1000000) and string.format(" (%.1fd)", d) or "")
-    end
-    local line = string.format("QOL COOK npc=%s %s: %s", tostring(LOS.idOf(npc)), what, table.concat(parts, ", "))
-    local now = getTimestampMs()
-    if now < (qolSaid[line] or 0) then return end
-    qolSaid[line] = now + 60000
-    LOS.log("%s", line)
+
+
+
+local function needsCooking(it)
+    return instanceof(it, "Food") and it:isbDangerousUncooked() and not it:isCooked() and not it:isBurnt()
 end
+
 
 local function mealPlan(npc, list, canCook)
     local cl = ArrayList.new()
@@ -474,11 +473,10 @@ local function mealPlan(npc, list, canCook)
     local places = {}
     for _, e in ipairs(mine) do places[#places + 1] = e end
     for _, e in ipairs(list) do places[#places + 1] = e end
-    local plain, inBucket = nil, nil
-    -- mod change: vermin aren't cooking material while there's real food about
-    local N = LOS.Needs
-    local noVermin = N and N.isVermin and N.avoidVermin and N.avoidVermin(nil, nil) or false
-    local function vermin(it) return noVermin and N.isVermin(it) end
+    local plain, inBucket, inPot = nil, nil, nil
+    -- mod change: vermin aren't cooking material while the base has real food (LOS_Needs.verminNow)
+    local noVermin = LOS.Needs and LOS.Needs.vermin and LOS.Needs.verminNow and not LOS.Needs.verminNow(npc) or false
+    local function vermin(it) return noVermin and LOS.Needs.vermin(it) end
     for _, e in ipairs(places) do
         local items = e.c:getItems()
         for i = 0, items:size() - 1 do
@@ -487,47 +485,64 @@ local function mealPlan(npc, list, canCook)
             local frozen = instanceof(base, "Food") and base:isFrozen()
             for j = 0, (rs and rs:size() or 0) - 1 do
                 local r = rs:get(j)
-                if not r:isResultItem(base) and (canCook or not r:isCookable()) and not (frozen and not r:isAllowFrozenItem()) then
+                if not r:isResultItem(base) and (canCook or not r:isCookable()) and not (frozen and not r:isAllowFrozenItem())
+                    and not (needsCooking(base) and not r:isCookable()) then
                     local can = r:getItemsCanBeUse(npc, base, cl)
                     local found = {}
                     for k = 0, can:size() - 1 do found[#found + 1] = can:get(k) end
                     if #found == 0 and r:getMinimumWater() > 0 and not r:hasMinimumWater(base) and not base:haveExtraItems() then
                         found = forWateredBase(npc, r, base, cl)
                     end
-                    -- mod change: what spoils soonest goes in first (stale before it goes bad)
-                    local function left(it)
-                        if instanceof(it, "Food") and N and N.rawDaysLeft then return N.rawDaysLeft(it) end
-                        return 1000000
-                    end
+
+
+                    local function left(it) return instanceof(it, "Food") and LOS.Needs.daysLeft(it) or 2000000 end
                     table.sort(found, function(a, b) return left(a) < left(b) end)
-                    local picks, spice = {}, false
+
+
+                    local picks, spice, fresh, soon = {}, false, 0, 0
                     for _, it in ipairs(found) do
-                        local bad = it == base or fetchSkip(it) or vermin(it)
-                            or (instanceof(it, "Food") and (it:isRotten() or (it:isFrozen() and not r:isAllowFrozenItem())))
+                        local bad = it == base or fetchSkip(it) or vermin(it) or (instanceof(it, "Food") and (it:isRotten() or (it:isFrozen() and not r:isAllowFrozenItem())))
+                            or (needsCooking(it) and not r:isCookable())
                         local isSpice = instanceof(it, "Food") and it:isSpice()
-                        if not bad and not (isSpice and spice) and #picks < math.min(MEAL_MOST, r:getMaxItems()) then
+                        local keeps = not isSpice and left(it) >= 1000000
+                        if not bad and not (isSpice and spice) and not (keeps and fresh >= MEAL_MIN)
+                            and #picks < math.min(MEAL_MOST, r:getMaxItems()) then
                             picks[#picks + 1] = it
                             if isSpice then spice = true end
+                            if not isSpice and not keeps then
+                                fresh = fresh + 1
+                                if left(it) <= SOON_DAYS then soon = soon + 1 end
+                            end
                         end
                     end
                     local real = 0
                     for _, it in ipairs(picks) do if not (instanceof(it, "Food") and it:isSpice()) then real = real + 1 end end
                     if real >= MEAL_MIN then
-                        local plan = { base = base, recipe = r, picks = picks }
-                        qolPicks(npc, string.format("plans a %s in a %s (soonest to spoil first%s)", tostring(r:getName()),
-                            base:getType(), noVermin and ", no vermin" or ""), picks)
+
+
+                        local plan = { base = base, recipe = r, picks = picks, worth = soon * 100 + fresh }
 
 
                         local bucket = string.find(base:getType(), "Bucket", 1, true) ~= nil
-                        if r:isCookable() and not bucket then return plan end
-                        if r:isCookable() then inBucket = inBucket or plan else plain = plain or plan end
+                        if r:isCookable() and not bucket then
+                            if not inPot or plan.worth > inPot.worth then inPot = plan end
+                        elseif r:isCookable() then
+                            if not inBucket or plan.worth > inBucket.worth then inBucket = plan end
+                        elseif not plain or plan.worth > plain.worth then
+                            plain = plan
+                        end
                     end
                 end
             end
         end
     end
-    return inBucket or plain
+
+
+    local hot = inPot or inBucket
+    if hot and plain and plain.worth > hot.worth then return plain end
+    return hot or plain
 end
+Ck.mealPlan = mealPlan
 
 
 
@@ -550,7 +565,30 @@ local function isStarter(it)
     return (it:hasTag(ItemTag.START_FIRE) or it:getType() == "Lighter" or it:getType() == "Matches") and it:getCurrentUses() > 0
 end
 local function isFuel(it) return ISCampingMenu.isValidFuel(it) and not instanceof(it, "Food") end
-local function isTinder(it) return ISCampingMenu.isValidTinder(it) and not instanceof(it, "Food") end
+
+
+
+
+
+local function keep(it)
+    if instanceof(it, "Clothing") or instanceof(it, "HandWeapon") or instanceof(it, "InventoryContainer") then return true end
+    if instanceof(it, "Literature") then
+        local learned = it:getLearnedRecipes()
+        if it:getSkillTrained() ~= nil or (learned ~= nil and not learned:isEmpty()) then return true end
+    end
+    return it:hasModData() and it:getModData().LOS_Given == true
+end
+local FUEL_RANK = { Twigs = 1, TreeBranch2 = 1, UnusableWood = 1, Sapling = 1, Firewood = 2, Log = 2, Charcoal = 2, Plank = 3 }
+local function fuelRank(it)
+    if not isFuel(it) then return nil end
+    local r = FUEL_RANK[it:getType()]
+    if r then return r end
+    if keep(it) then return nil end
+    return 4
+end
+Ck.fuelRank = fuelRank
+local function burns(it) return fuelRank(it) ~= nil end
+local function isTinder(it) return ISCampingMenu.isValidTinder(it) and not instanceof(it, "Food") and not keep(it) end
 
 local FIREWOOD = { Log = true, Firewood = true, Plank = true, UnusableWood = true, Charcoal = true, Twigs = true, TreeBranch2 = true }
 LOS.wantTests.firewood = function(it) return FIREWOOD[it:getType()] == true and isFuel(it) end
@@ -568,7 +606,7 @@ local function fireGets(npc, fire, list, gets)
         return NO_PROPANE
     end
     local want = {}
-    if fire:getFuelAmount() < FUEL_LOW and not carried(npc, isFuel) then want[#want + 1] = { isFuel, FUEL_TAKE, NO_WOOD } end
+    if fire:getFuelAmount() < FUEL_LOW and not carried(npc, burns) then want[#want + 1] = { burns, FUEL_TAKE, NO_WOOD } end
     if not fire:isLit() then
         if not carried(npc, isStarter) then want[#want + 1] = { isStarter, 1, NO_LIGHT } end
         if not carried(npc, isTinder) then want[#want + 1] = { isTinder, 1, NO_PAPER } end
@@ -576,14 +614,24 @@ local function fireGets(npc, fire, list, gets)
     local why = nil
     for _, w in ipairs(want) do
         local got = 0
+
+        local there = {}
         for _, e in ipairs(list) do
             local items = e.c:getItems()
             for i = 0, items:size() - 1 do
                 local it = items:get(i)
-                if got < w[2] and w[1](it) and addGet(gets, list, it) then
-                    got = got + 1
-                    it:getModData().LOS_CookFire = true
-                end
+                if w[1](it) then there[#there + 1] = { it = it, rank = w[1] == burns and fuelRank(it) or 0, n = #there } end
+            end
+        end
+        table.sort(there, function(a, b)
+            if a.rank ~= b.rank then return a.rank < b.rank end
+            return a.n < b.n
+        end)
+        for _, t in ipairs(there) do
+            local it = t.it
+            if got < w[2] and addGet(gets, list, it) then
+                got = got + 1
+                it:getModData().LOS_CookFire = true
             end
         end
 
@@ -601,7 +649,11 @@ local function fireStep(npc, fire, skip)
         return ISBBQToggle:new(npc, fire), "turns on the barbecue"
     end
     if fire:getFuelAmount() < FUEL_LOW then
-        local f = carried(npc, isFuel, skip)
+
+        local f = nil
+        for rank = 1, 4 do
+            f = f or carried(npc, function(it) return fuelRank(it) == rank end, skip)
+        end
         if f then return ISBBQAddFuel:new(npc, fire, f, ISCampingMenu.getFuelDurationForItem(f)), "puts " .. f:getType() .. " on the fire" end
         if not fire:hasFuel() then return nil, NO_WOOD end
     end
@@ -621,23 +673,23 @@ end
 
 
 local function larder(npc, list)
-    -- mod change: cook what spoils soonest first; vermin only when there's no real food
+    -- mod change: cook what spoils soonest first; vermin only when the base has no real food
     local N = LOS.Needs
-    local noVermin = N and N.isVermin and N.avoidVermin and N.avoidVermin(nil, nil) or false
-    local function left(it) return (N and N.rawDaysLeft and instanceof(it, "Food")) and N.rawDaysLeft(it) or 1000000 end
+    local noVermin = N and N.vermin and N.verminNow and not N.verminNow(npc) or false
+    local function left(it) return (N and N.daysLeft and instanceof(it, "Food")) and N.daysLeft(it) or 2000000 end
     for _, e in ipairs(list) do
         local found = {}
         local items = e.c:getItems()
         for i = 0, items:size() - 1 do
             local it = items:get(i)
-            if raw(it) and not fetchSkip(it) and not (noVermin and N.isVermin(it)) then table.insert(found, it) end
+            if raw(it) and not fetchSkip(it) and not (noVermin and N.vermin(it)) then table.insert(found, it) end
         end
         table.sort(found, function(a, b) return left(a) < left(b) end)
         local picks = {}
         for i = 1, math.min(BATCH, #found) do picks[i] = found[i] end
         if #picks > 0 then
-            qolPicks(npc, string.format("takes raw food to cook from the %s (soonest to spoil first%s)",
-                tostring(e.c:getType()), noVermin and ", no vermin" or ""), picks)
+            LOS.log("QOL COOK npc=%s takes %d raw food from the %s (soonest to spoil first%s)", tostring(LOS.idOf(npc)),
+                #picks, tostring(e.c:getType()), noVermin and ", no vermin" or "")
             return { obj = e.obj, c = e.c, sq = e.sq, items = picks }
         end
     end
@@ -740,6 +792,8 @@ local function toServe(npc, job)
     job.at, job.tries, job.walkAt, job.walkFrom = getTimestampMs(), 0, nil, nil
     return true
 end
+
+Ck.fireGets, Ck.fireStep = fireGets, fireStep
 
 
 
@@ -934,7 +988,10 @@ end
 
 
 local function stepJob(id, npc, br, rec, role, cur, now, ctx, own)
-    if cur and (cur.tag == "cook" or BUSY[cur.Type]) then return true end
+
+
+    if cur and LOS.Steps.foreign(npc, br, cur, "cook") then return false end
+    if cur and (cur.tag == "cook" or cur.losJob == "cook" or (br.cookJob ~= nil and cur.losJob == nil and BUSY[cur.Type])) then return true end
     if cur then return false end
     if not own and now < (br.cookIdleUntil or 0) then return false end
     local job = br.cookJob
@@ -1076,7 +1133,7 @@ local function stepJob(id, npc, br, rec, role, cur, now, ctx, own)
             ctx.setState(br, role, now, "cook", string.format("(taking %d things from the kitchen)", #still))
 
 
-            ISTimedActionQueue.add(LOSLoot:new(npc, g.obj, g.c, still, { handy = true,
+            queue(LOSLoot:new(npc, g.obj, g.c, still, { handy = true,
                 onRefused = function(_, why) fetchFail(still, why) end }))
         end
         return true
@@ -1109,13 +1166,13 @@ local function stepJob(id, npc, br, rec, role, cur, now, ctx, own)
         if r == "busy" then return true end
         if job.craft then
             if r == "failed" then return craftFail(id, npc, br, now, job, "couldn't get to the water") end
-            LOS.Water.useSource(npc, job.water, false, { job.craft.fill })
+            LOS.Water.useSource(npc, job.water, false, { job.craft.fill }, queue)
             LOS.log("KITCHEN npc=%d fills the %s for %s", id, job.craft.fill:getType(), job.craft.r.n)
             job.stage, job.water, job.filled = "filled", nil, true
             return true
         end
         if r == "failed" then return failed(id, npc, br, now, job, "couldn't get to the water", nil) end
-        LOS.Water.useSource(npc, job.water, false, { job.meal.base })
+        LOS.Water.useSource(npc, job.water, false, { job.meal.base }, queue)
         LOS.log("COOK npc=%d fills the %s for the %s", id, job.meal.base:getType(), tostring(job.meal.recipe:getUntranslatedName()))
         job.stage, job.added, job.water = "add", 0, nil
         return true
@@ -1143,7 +1200,7 @@ local function stepJob(id, npc, br, rec, role, cur, now, ctx, own)
             job.stage = c.take and "made" or "racked"
             npc:faceThisObject(c.bench.obj)
             ctx.setState(br, role, now, "cook", c.take and "(taking things off the drying rack)" or "(putting things on the drying rack)")
-            for _, a in ipairs(acts) do ISTimedActionQueue.add(a) end
+            for _, a in ipairs(acts) do queue(a) end
             LOS.log("KITCHEN npc=%d %s the %s (%s, %d thing(s))", id, c.take and "takes what dried off" or "loads", c.bench.name, c.r.n,
                 c.take and (#acts) or #c.items)
             return true
@@ -1153,7 +1210,7 @@ local function stepJob(id, npc, br, rec, role, cur, now, ctx, own)
             local a = LOS.Kitchen.pour(npc, c)
             if a then
                 ctx.setState(br, role, now, "cook", "(pouring the milk)")
-                ISTimedActionQueue.add(a)
+                queue(a)
                 return true
             end
         end
@@ -1162,7 +1219,7 @@ local function stepJob(id, npc, br, rec, role, cur, now, ctx, own)
         job.before, job.kept, job.stage = before, kept, "made"
         if job.counter then npc:faceThisObject(job.counter) end
         ctx.setState(br, role, now, "cook", "(making " .. c.r.n .. ")")
-        ISTimedActionQueue.add(act)
+        queue(act)
         LOS.log("KITCHEN npc=%d makes %s%s", id, c.r.n, job.counter and " at a counter" or "")
         return true
     end
@@ -1235,7 +1292,7 @@ local function stepJob(id, npc, br, rec, role, cur, now, ctx, own)
             local it = m.picks[job.added]
             if toHand(npc, it) then
                 ctx.setState(br, role, now, "cook", "(making " .. tostring(r:getUntranslatedName()) .. ")")
-                ISTimedActionQueue.add(ISAddItemInRecipe:new(npc, r, base, it))
+                queue(ISAddItemInRecipe:new(npc, r, base, it))
 
                 if not (LOSJava_xpOn and LOSJava_xpOn()) then
                     job.xpPending = it
@@ -1278,7 +1335,7 @@ local function stepJob(id, npc, br, rec, role, cur, now, ctx, own)
             if act then
                 npc:faceThisObject(job.stove)
                 ctx.setState(br, role, now, "cook", "(seeing to the fire)")
-                ISTimedActionQueue.add(act)
+                queue(act)
                 LOS.log("COOK npc=%d %s", id, what)
                 if act.Type == "ISBBQToggle" then Ck.noteLit(job.stove, id, true) end
                 job.fireTries = (job.fireTries or 0) + 1

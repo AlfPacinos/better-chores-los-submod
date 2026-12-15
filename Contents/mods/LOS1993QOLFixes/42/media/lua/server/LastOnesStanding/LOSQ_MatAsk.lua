@@ -321,7 +321,9 @@ if not M.needHooked then
         local ctx = M.context
         if ctx and ctx.block and ctx.block(id) then return false end
         local chore = (ctx and ctx.chore) or KEY_CHORE[key] or ("other:" .. tostring(key))
-        return M.ask(id, npc, key, label, chore, ctx and ctx.needs)
+        local needs = ctx and ctx.needs
+        if type(needs) == "function" then needs = needs(id) end
+        return M.ask(id, npc, key, label, chore, needs)
     end
 end
 

@@ -6,9 +6,6 @@
 --  2. A survivor who needs a drink or food and finds nothing in the group's
 --     storage also looks in the fridges and every other container in the base,
 --     nearest first, before anything else.
---  3. Alcoholic drinks don't count as something to drink for thirst.
---  4. "Low on ammo" in the status report counts the rounds in the gun, in its
---     magazines, loose and in boxes, not only the loose ones.
 
 require "LastOnesStanding/LOS_Core"
 require "LastOnesStanding/LOS_Storage"
@@ -20,8 +17,6 @@ require "LastOnesStanding/LOSQ_MatAsk"
 local LOS = LastOnesStanding
 local Q = {}
 LOS.QSupplies = Q
-
-local LOW_AMMO = 6
 
 -- 1. Count the base's food and water everywhere in it --------------------------
 
@@ -106,85 +101,7 @@ if St and St.resupplySource and St.resupplyPicks and not Q.resupplyHooked then
     end
 end
 
--- 3. Not alcohol for thirst -----------------------------------------------------
+-- (Alcohol not counting for thirst, and ammo boxes in "Low on ammo", are in the
+-- original mod since its December 15 update.)
 
-local N = LOS.Needs
-local function alcoholic(it)
-    local fc = it and it.getFluidContainer and it:getFluidContainer()
-    if not fc then return false end
-    local ok, a = pcall(function()
-        local p = fc:getProperties()
-        return p and p.getAlcohol and p:getAlcohol() or 0
-    end)
-    return ok and (a or 0) > 0
-end
-Q.alcoholic = alcoholic
-
-if N and N.waterProblem and not Q.waterHooked then
-    Q.waterHooked = true
-    local original = N.waterProblem
-    N.waterProblem = function(it)
-        local why = original(it)
-        if why then return why end
-        if alcoholic(it) then
-            -- QOL log: once per kind of drink
-            Q.alcoholSaid = Q.alcoholSaid or {}
-            local t = it:getFullType()
-            if not Q.alcoholSaid[t] then
-                Q.alcoholSaid[t] = true
-                LOS.log("QOL DRINK %s is alcoholic: not counted as a drink for thirst", t)
-            end
-            return "alcohol"
-        end
-        return nil
-    end
-end
-
--- 4. "Low on ammo" counts all of it ---------------------------------------------
-
-local function roundsOn(npc, w)
-    local A = LOS.Ammo
-    if not (A and w) then return 0 end
-    local n = 0
-    local ok, spare = pcall(A.spareRounds, npc, w)
-    if ok and spare then n = n + spare end
-    local ok2, loaded = pcall(function() return w:getCurrentAmmoCount() end)
-    if ok2 and loaded then n = n + loaded end
-    return n
-end
-
-local O = LOS.Orders
-if O and O.status and LOS.say and not Q.statusHooked then
-    Q.statusHooked = true
-    local original = O.status
-    O.status = function(id, onlyIfWrong)
-        local npc = LOS.Bodies and LOS.Bodies.byId[id]
-        local w = npc and LOS.weaponOf and LOS.weaponOf(npc)
-        local enough = w and instanceof(w, "HandWeapon") and w:isRanged() and roundsOn(npc, w) >= LOW_AMMO
-        if not enough then return original(id, onlyIfWrong) end
-        -- it has rounds enough (in boxes, magazines or the gun): drop the "Low on ammo."
-        local say = LOS.say
-        local result
-        LOS.say = function(chr, line, key)
-            if chr == npc and type(line) == "string" and string.find(line, "Low on ammo.", 1, true) then
-                LOS.log("QOL AMMO npc=%s has %d rounds in all (gun, magazines, loose, boxes): drops \"Low on ammo.\"",
-                    tostring(id), roundsOn(npc, w))
-                line = string.gsub(line, "%s*Low on ammo%.", "")
-                line = string.gsub(line, "^%s+", "")
-                if line == "" then
-                    if onlyIfWrong then return end
-                    line = "Doing alright."
-                end
-            end
-            return say(chr, line, key)
-        end
-        local ok, r = pcall(original, id, onlyIfWrong)
-        LOS.say = say
-        if not ok then
-            print("[LOSQ] status error: " .. tostring(r))
-            return false
-        end
-        result = r
-        return result
-    end
-end
+return Q

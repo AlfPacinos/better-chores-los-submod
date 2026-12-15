@@ -7,6 +7,8 @@
 --   (all three search every container in the base after "Use what's in the base")
 --   Wood    - stops at the log target
 --   Burn    - lets a burn go when the body it meant to light was moved
+--   Walls, Barricade - name the job and what it needs in the materials question,
+--             and search the base after "Use what's in the base"
 
 require "LastOnesStanding/LOS_Core"
 require "LastOnesStanding/LOS_Storage"
@@ -15,6 +17,8 @@ require "LastOnesStanding/LOS_Clean"
 require "LastOnesStanding/LOS_Salvage"
 require "LastOnesStanding/LOS_Burn"
 require "LastOnesStanding/LOS_Wood"
+require "LastOnesStanding/LOS_Walls"
+require "LastOnesStanding/LOS_Barricade"
 require "LastOnesStanding/LOSQ_MatAsk"
 require "LastOnesStanding/LOSQ_MatAskBase"
 require "LastOnesStanding/LOSQ_Targets"
@@ -59,6 +63,16 @@ St.containers = function(...)
         if not seen[e.c] then out[#out + 1] = e end
     end
     return out
+end
+
+-- The walls look in the base's loose boxes when the group's "use the base" setting
+-- is on; a chore told to "use what's in the base" turns it on for itself.
+local plainUseBase = St.useBase
+if plainUseBase then
+    St.useBase = function(...)
+        if H.withBase then return true end
+        return plainUseBase(...)
+    end
 end
 
 -- Wait a while, saying why once (the way each chore's own idle does).
@@ -139,6 +153,42 @@ Sv.need = function(...)
     H.withBase = prev
     if not ok then error(a, 0) end
     return a, b
+end
+
+-- Walls -------------------------------------------------------------------------
+
+local Wl = LOS.Walls
+local MAIN_WORD = { log = "logs", stick = "long sticks", plank = "planks" }
+-- what one section of the wall being built takes, in words, for the question
+local function wallNeeds()
+    local w = Wl.get and Wl.get()
+    local kind = nil
+    for _, k in ipairs(Wl.KINDS or {}) do
+        if w and k.key == w.kind then kind = k end
+    end
+    kind = kind or (Wl.KINDS and Wl.KINDS[1])
+    if not kind then return nil end
+    local out = { string.format("%d %s", kind.n or 1, MAIN_WORD[kind.main] or tostring(kind.main)) }
+    if kind.ties and kind.ties > 0 then
+        table.insert(out, kind.nails and string.format("%d nails", kind.ties)
+            or string.format("%d bits of rope, twine or ripped sheets", kind.ties))
+    end
+    if kind.hammer then table.insert(out, "a hammer") end
+    return out
+end
+local wallStep = Wl.step
+local WALL_CTX = { chore = "walls", needs = wallNeeds, base = "walls" }
+Wl.step = function(...)
+    return inChore(WALL_CTX, wallStep, ...)
+end
+
+-- Barricade ---------------------------------------------------------------------
+
+local Bc = LOS.Barricade
+local boardStep = Bc.step
+local BOARD_CTX = { chore = "barricade", needs = { "a hammer", "a plank", "2 nails" }, base = "barricade" }
+Bc.step = function(...)
+    return inChore(BOARD_CTX, boardStep, ...)
 end
 
 -- Wood --------------------------------------------------------------------------

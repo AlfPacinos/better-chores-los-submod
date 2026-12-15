@@ -70,6 +70,10 @@ local REPEAT_LEAVE_MS = 600000
 local HAUL_FREE = 1.0
 local TOO_HEAVY = 8
 local LEAVE_HOURS = 24
+
+
+local MAX_STOPS = 4
+local GATHER_REACH = 15
 local FULL_MS = 600000
 
 
@@ -106,10 +110,10 @@ local PREFER = { clothing = { wardrobe = true, dresser = true }, medical = { med
 local scans = {}
 local claims = {}
 local fullUntil = {}
-local unreachedUntil = {}
--- mod change: containers someone wants to put things in but are full; the scan
--- plans to take out what doesn't belong there (container -> until time, ms)
+-- mod change: full containers another chore (emptying a pack) asked to have room
+-- made in; the tidying takes out what doesn't belong there first (container -> until ms)
 local wantRoom = {}
+local unreachedUntil = {}
 
 local function faction() return LOS.Orders and LOS.Orders.playerFaction() or nil end
 
@@ -303,17 +307,6 @@ local function scanBody(now, place)
     local out = {}
     local homeless = {}
     local age = getGameTime():getWorldAgeHours()
-    -- mod change: only plan a move if the destination has room right now,
-    -- counting what this scan already planned to put there.
-    local reserved = {}
-    local blocked, stuck = {}, {}   -- full containers someone needs; things that can't go where they belong
-    local function hasRoom(dc, it)
-        local w = it:getUnequippedWeight()
-        local used = dc:getContentsWeight() + (reserved[dc] or 0)
-        if used + w > dc:getCapacity() then return false end
-        reserved[dc] = (reserved[dc] or 0) + w
-        return true
-    end
 
 
 
@@ -336,13 +329,9 @@ local function scanBody(now, place)
                 local dobj, dc, dsq = place.placeFor(place, kind, it, x, y)
                 local e = { key = "floor:" .. keyOfSquare(sq) .. ":" .. i, kind = "floor", sq = sq, wo = wo,
                             items = { it } }
-                if dobj and usable(dc, now) and hasRoom(dc, it) then
+                if dobj and usable(dc, now) then
                     e.dest = { obj = dobj, c = dc, sq = dsq }
                     table.insert(out, e)
-                elseif dobj and usable(dc, now) and kind and not place.list then
-                    blocked[dc] = true
-                    e.want = dc   -- its own place is full; it waits if room can be made there
-                    table.insert(homeless, e)
                 elseif kind and not place.list then
                     table.insert(homeless, e)
                 end
@@ -453,6 +442,14 @@ local function scanBody(now, place)
         end
         return best
     end
+    for _, e in ipairs(homeless) do
+        pause()
+        local sp = spareFor(e.items[1], e.sq, nil)
+        if sp then
+            e.dest = { obj = sp.obj, c = sp.c, sq = sp.sq }
+            table.insert(out, e)
+        end
+    end
     for _, src in ipairs(sources) do
         pause()
         local byDest = {}
@@ -481,6 +478,7 @@ local function scanBody(now, place)
                     if what == "cold" then right = false end
                 end
             end
+
             -- mod change: food in a fridge or freezer without power goes back to the shelves
             local deadCold = src.cold and not src.house and instanceof(it, "Food") and not src.c:isPowered()
             if deadCold then right = false end
@@ -501,8 +499,7 @@ local function scanBody(now, place)
                     local sp = spareFor(it, src.sq, src.c)
                     if sp then dobj, dc, dsq, ok = sp.obj, sp.c, sp.sq, true end
                 end
-                local wanted = dobj and ok and dc ~= src.c and usable(dc, now)
-                if wanted and hasRoom(dc, it) then
+                if dobj and ok and dc ~= src.c and usable(dc, now) then
                     local e = byDest[dc]
                     if not e then
                         e = { key = "cont:" .. keyOfSquare(src.sq) .. ">" .. keyOfSquare(dsq), kind = "container", sq = src.sq,
@@ -512,71 +509,7 @@ local function scanBody(now, place)
                         table.insert(out, e)
                     end
                     table.insert(e.items, it)
-                else
-                    -- mod change: remember things that don't belong here but couldn't
-                    -- be planned (their place is full or there is none).
-                    if wanted then blocked[dc] = true end
-                    -- (its only place is the container it is already in: nothing to make room for)
-                    if not src.trunk and dc ~= src.c then
-                        local s = stuck[src.c]
-                        if not s then
-                            s = { src = src, items = {} }
-                            stuck[src.c] = s
-                        end
-                        table.insert(s.items, it)
-                    end
                 end
-            end
-        end
-    end
-
-    -- mod change: make room. A container someone needs is full, partly with
-    -- things that don't belong in it. Moves already planned out of it go first,
-    -- and things whose own place is full go to the group's main storage.
-    for c, untilMs in pairs(wantRoom) do
-        if now < untilMs then blocked[c] = true else wantRoom[c] = nil end
-    end
-    for _, e in ipairs(out) do
-        if e.kind == "container" and blocked[e.c] then e.frees = true end
-    end
-    if not place.list and St.target then
-        local mo, mc, msq = St.target()
-        if mo and mc and usable(mc, now) then
-            for c, s in pairs(stuck) do
-                if blocked[c] and c ~= mc then
-                    local e = nil
-                    for _, it in ipairs(s.items) do
-                        if hasRoom(mc, it) then
-                            if not e then
-                                e = { key = "room:" .. keyOfSquare(s.src.sq) .. ">" .. keyOfSquare(msq), kind = "container",
-                                      sq = s.src.sq, obj = s.src.obj, c = c, items = {},
-                                      dest = { obj = mo, c = mc, sq = msq }, door = s.src.door, frees = true }
-                                table.insert(out, e)
-                            end
-                            table.insert(e.items, it)
-                        end
-                    end
-                end
-            end
-        end
-    end
-
-    -- mod change: containers that will have room made in them (something planned out)
-    local evictFrom = {}
-    for _, e in ipairs(out) do
-        if e.kind == "container" and e.dest and e.dest.c ~= e.c then evictFrom[e.c] = true end
-    end
-    out.evictFrom = evictFrom
-
-    -- Things on the floor with no room in their own place: if room is being made
-    -- there, they wait for it; only otherwise do they go to a spare container.
-    for _, e in ipairs(homeless) do
-        pause()
-        if not (e.want and evictFrom[e.want]) then
-            local sp = spareFor(e.items[1], e.sq, nil)
-            if sp then
-                e.dest = { obj = sp.obj, c = sp.c, sq = sp.sq }
-                table.insert(out, e)
             end
         end
     end
@@ -828,7 +761,26 @@ end
 
 local PACK_MS = 60000
 local HANDY_H = 3
-function Td.emptyPack(id, npc, br, role, cur, now, ctx)
+
+
+
+function Td.cookThings(job)
+    local set = {}
+    local function add(list) for _, it in ipairs(list or {}) do set[it] = true end end
+    add(job.items) add(job.cookNext) add(job.serveNext) add(job.storeNext) add(job.backLater)
+    add(job.back and job.back.items) add(job.meal and job.meal.picks) add(job.craft and job.craft.items)
+    for _, g in ipairs(job.gets or {}) do add(g.items) end
+    for _, o in ipairs(job.origin or {}) do set[o.item] = true end
+    if job.meal and job.meal.base then set[job.meal.base] = true end
+    return set
+end
+
+
+
+
+
+
+function Td.emptyPack(id, npc, br, role, cur, now, ctx, fetchedOnly)
     if cur and (cur.Type == "LOSLoot" or cur.tag == "store") then return true end
     if cur then return false end
     if br.storeJob then return LOS.Objectives.storeStep(id, npc, br, role, now, ctx) end
@@ -881,7 +833,8 @@ function Td.emptyPack(id, npc, br, role, cur, now, ctx)
 
 
 
-            elseif not (stays(it) or (it:hasTag(ItemTag.CAN_OPENER) and not opener) or (it:hasTag(ItemTag.SHARP_KNIFE) and not knife)) then
+            elseif not (stays(it) or (it:hasTag(ItemTag.CAN_OPENER) and not opener) or (it:hasTag(ItemTag.SHARP_KNIFE) and not knife)
+                    or (fetchedOnly and it:getModData().LOS_Handy == nil)) then
                 local k = Td.kitKind(it, all)
                 if k == nil or k == "other" then mark(it) end
             end
@@ -890,8 +843,13 @@ function Td.emptyPack(id, npc, br, role, cur, now, ctx)
         end
     end
     walk(npc:getInventory(), 0)
-    for _, it in ipairs(Td.pastKit(id, npc, stays)) do mark(it) end
-    if n > 0 then LOS.log("TIDY npc=%d empties its pack: %d thing(s), %.1f weight, that aren't its kit go to the storage", id, n, w) end
+    if not fetchedOnly then
+        for _, it in ipairs(Td.pastKit(id, npc, stays)) do mark(it) end
+    end
+    if n > 0 then
+        LOS.log("TIDY npc=%d %s: %d thing(s), %.1f weight, go to the storage", id,
+            fetchedOnly and "puts back what it fetched for a job" or "empties its pack of what isn't its kit", n, w)
+    end
     if LOS.Scavenge.haulWeight(npc) <= 0 then return false end
     if LOS.Objectives.startStore(id, npc, br, role, now, ctx, "emptying its pack") then
         return LOS.Objectives.storeStep(id, npc, br, role, now, ctx)
@@ -905,16 +863,42 @@ end
 
 
 
-function Td.leaveGroupThings(id, npc, br)
-    local cooking = {}
-    local job = br and br.cookJob
-    if job and not job.own then
-        local function add(list) for _, it in ipairs(list or {}) do cooking[it] = true end end
-        add(job.items) add(job.cookNext) add(job.serveNext) add(job.storeNext) add(job.backLater)
-        add(job.back and job.back.items) add(job.meal and job.meal.picks) add(job.craft and job.craft.items)
-        for _, g in ipairs(job.gets or {}) do add(g.items) end
-        if job.meal and job.meal.base then cooking[job.meal.base] = true end
+local PUT_BACK_RANGE = 40
+local PLAIN = { follow = true, wait = true, guard = true, keep = true, patrol = true }
+function Td.putBack(id, npc, br, rec, role, cur, now, ctx)
+    if br.storeJob or (cur and (cur.Type == "LOSLoot" or cur.tag == "store")) then
+        if not br.putBack then return false end
+        local on = Td.emptyPack(id, npc, br, role, cur, now, ctx, true)
+        if not on then br.putBack = nil end
+        return on
     end
+    br.putBack = nil
+    if not PLAIN[LOS.Orders.of(rec).kind] then return false end
+    if cur or br.cookJob or br.toolPrevWeapon or (LOS.Steps and LOS.Steps.current(br)) then return false end
+    if now < (br.packAt or 0) then return false end
+    if not (LOS.Storage and LOS.Storage.haulTarget) then return false end
+    local obj, _, sq = LOS.Storage.haulTarget(npc)
+    if not (obj and sq) or IsoUtils.DistanceTo(npc:getX(), npc:getY(), sq:getX() + 0.5, sq:getY() + 0.5) > PUT_BACK_RANGE then
+        br.packAt = now + PACK_MS
+        return false
+    end
+    local over = npc:getInventoryWeight() > npc:getMaxWeight()
+    if Td.emptyPack(id, npc, br, role, cur, now, ctx, not over) then
+        br.putBack = true
+        return true
+    end
+    return false
+end
+
+
+
+
+
+
+
+function Td.leaveGroupThings(id, npc, br)
+    local job = br and br.cookJob
+    local cooking = job and not job.own and Td.cookThings(job) or {}
     local age = getGameTime():getWorldAgeHours()
     local worn = npc:getWornItems()
     local group = {}
@@ -1079,15 +1063,6 @@ local function tidyEnd(run, npc, how, why)
 
     if how == "failed" and (run.failedTake or run.failedThere) and not run.failedWalk and job.kind ~= "put" then
         if job.task then claims[job.task] = { id = -1, untilMs = now + REPEAT_LEAVE_MS } end
-        -- mod change: leave every planned move out of that same container, not just this one
-        local memo = run.place and scans[run.place.key]
-        if job.container and memo and memo.list then
-            for _, t in ipairs(memo.list) do
-                if t.kind == "container" and t.c == job.container then
-                    claims[t.key] = { id = -1, untilMs = now + REPEAT_LEAVE_MS }
-                end
-            end
-        end
         LOS.log("TIDY npc=%d couldn't %s %d thing(s) at %s (%s): that one is left for %d minutes", id,
             job.kind == "pickup" and "pick up" or "take out", #(job.picks or {}), tostring(job.task), tostring(run.failedTake or why),
             math.floor(REPEAT_LEAVE_MS / 60000))
@@ -1096,7 +1071,7 @@ local function tidyEnd(run, npc, how, why)
     if how ~= "failed" or not (run.failedWalk or run.failedTake) then return end
     -- mod change: was claimed for this same survivor, which let it pick the same
     -- unreachable spot again at once. Now nobody tries it for a while.
-    if job.task then claims[job.task] = { id = -1, untilMs = now + UNREACHED_MS } end
+    if job.task then claims[job.task] = { id = -1, untilMs = now + CLAIM_MS * 5 } end
 
 
 
@@ -1110,33 +1085,10 @@ local function tidyEnd(run, npc, how, why)
     end
 end
 
--- Mod change: gather from several nearby spots before going to put things away,
--- instead of one spot per trip.
-local GATHER_STOPS = 4   -- spots it takes from on one trip
-local GATHER_NEAR = 8    -- tiles: only spots this close are added to the trip
-
--- mod change: other chores (emptying a pack) ask for room to be made in a full place
+-- mod change: another chore (emptying a pack into its own place) found that place
+-- full; the tidying takes out what doesn't belong there first.
 function Td.askRoom(c)
     if c then wantRoom[c] = getTimestampMs() + FULL_MS end
-end
-
-local function gatherMore(id, npc, br, now, place)
-    if br.tidyPutting or (br.tidyStops or 0) >= GATHER_STOPS then return false end
-    local max = npc:getMaxWeight()
-    local w = max - LOS.Storage.carryRoom(npc)
-    local seen, scanning = lookOver(now, place)
-    if scanning then return false end
-    local near2 = GATHER_NEAR * GATHER_NEAR
-    for _, t in ipairs(seen) do
-        if claimFree(t.key, id, now)
-                and IsoUtils.DistanceToSquared(npc:getX(), npc:getY(), t.sq:getX() + 0.5, t.sq:getY() + 0.5) <= near2 then
-            for _, it in ipairs(t.items) do
-                local iw = costOn(npc, it)
-                if w + iw <= max * HAUL_FREE and fitsOn(npc, it, t.kind == "floor") then return true end
-            end
-        end
-    end
-    return false
 end
 
 function Td.step(id, npc, br, rec, role, cur, now, ctx, place)
@@ -1192,6 +1144,7 @@ function Td.step(id, npc, br, rec, role, cur, now, ctx, place)
         end
         if left > 0 then
             fullUntil[put] = now + FULL_MS
+            br.tidyMakeRoom = put
             LOS.log("TIDY npc=%d: the place it was putting things in is full; %d thing(s) left on it", id, left)
         end
     end
@@ -1201,47 +1154,71 @@ function Td.step(id, npc, br, rec, role, cur, now, ctx, place)
         br.tidyTook = nil
     end
 
-    if not br.tidyJob and #carriedTidy(npc) == 0 then br.tidyDests, br.tidyStops, br.tidyPutting = {}, 0, nil end
+    if not br.tidyJob and #carriedTidy(npc) == 0 then br.tidyDests = {} end
     local here = place.owner and "the house" or "the base"
     local job = br.tidyJob
     if not job then
         if now < (br.tidyIdleUntil or 0) then return false end
         local carrying = carriedTidy(npc)
 
-        -- mod change: the right place first. If a thing it carries has its own place
-        -- full, and something that doesn't belong there is planned out of it, it goes
-        -- to take that out first (even while carrying), then puts its thing in.
-        local makeRoomC = nil
-        if #carrying > 0 then
-            local memo = scans[place.key]
-            local list = memo and memo.list or {}
-            for _, it in ipairs(carrying) do
-                local m = br.tidyDests[it]
-                local c = m and m.c
-                if c and m.obj:getSquare() and not (unreachedUntil[c] and now < unreachedUntil[c])
-                        and c:getContentsWeight() + it:getUnequippedWeight() > c:getCapacity() then
-                    for _, t in ipairs(list) do
-                        if t.kind == "container" and t.c == c and t.dest and t.dest.c ~= c and claimFree(t.key, id, now) then
-                            makeRoomC = c
-                            break
-                        end
-                    end
-                    if makeRoomC then break end
-                    if not wantRoom[c] then
-                        wantRoom[c] = now + FULL_MS
-                        forget(place.key)
-                        LOS.log("TIDY npc=%d: the %s its %s goes in is full; looking for things there that don't belong",
-                            id, tostring(c:getType()), it:getType())
-                    end
-                end
-            end
-            if makeRoomC then
-                br.tidyPutting = nil
-                LOS.log("TIDY npc=%d makes room first in the %s (takes out what doesn't belong there)", id, tostring(makeRoomC:getType()))
+
+        for _, it in ipairs(carrying) do
+            local o, c = destOf(it)
+            if o and usable(c, now) and not c:hasRoomFor(npc, it) then
+                fullUntil[c] = now + FULL_MS
+                br.tidyMakeRoom = br.tidyMakeRoom or c
+                LOS.log("TIDY npc=%d: no room in the %s for what it carries: passed over", id, tostring(c:getType()))
             end
         end
 
-        if #carrying > 0 and not makeRoomC and not gatherMore(id, npc, br, now, place) then
+
+
+
+
+
+        local max = npc:getMaxWeight()
+        local w = max - LOS.Storage.carryRoom(npc)
+        local best, bestD, heavy = nil, nil, 0
+        if #carrying == 0 then br.tidyStops = 0 end
+        local gathers = #carrying == 0 or (br.tidyStops or 0) < MAX_STOPS
+        local roomFor = br.tidyMakeRoom
+        br.tidyMakeRoom = nil
+        if gathers or roomFor then
+
+            local seen, scanning = lookOver(now, place)
+            if #carrying == 0 and scanning and #seen == 0 then return false end
+            local reach2 = #carrying > 0 and GATHER_REACH * GATHER_REACH or nil
+            for _, t in ipairs(seen) do
+                if claimFree(t.key, id, now) then
+                    local fits = false
+                    for _, it in ipairs(t.items) do
+                        local iw = t.kind == "floor" and it:getUnequippedWeight() or costOn(npc, it)
+                        if w + iw <= max * HAUL_FREE and fitsOn(npc, it, t.kind == "floor") then
+                            fits = true
+                            break
+                        end
+                    end
+                    if fits then
+                        local d = IsoUtils.DistanceToSquared(npc:getX(), npc:getY(), t.sq:getX() + 0.5, t.sq:getY() + 0.5)
+                        if roomFor and t.c == roomFor then
+                            d = -1
+                        elseif wantRoom[t.c] and now < wantRoom[t.c] and t.dest and t.dest.c ~= t.c then
+                            d = 0   -- mod change: room another chore asked for
+                        elseif not gathers or (reach2 and d > reach2) then
+                            d = nil
+                        end
+                        if d and (not bestD or d < bestD) then best, bestD = t, d end
+                    else
+                        heavy = heavy + 1
+                    end
+                end
+            end
+            if best and roomFor and best.c == roomFor then
+                fullUntil[roomFor] = nil
+                LOS.log("TIDY npc=%d makes room in the %s: what doesn't belong in it comes out first", id, tostring(roomFor:getType()))
+            end
+        end
+        if #carrying > 0 and not best then
 
 
 
@@ -1251,13 +1228,12 @@ function Td.step(id, npc, br, rec, role, cur, now, ctx, place)
 
 
 
-            local dobj, dc, dsq = nil, nil, nil
-            local dBest = nil
+
+
+            local dobj, dc, dsq, dD = nil, nil, nil, nil
             local nowhere, waits = {}, 0
-            local waitingRoom = false
             for _, it in ipairs(carrying) do
                 local o, c, s = destOf(it)
-                local waitHere = false
                 if o and not usable(c, now) then
                     o = nil
                     if not place.owner then
@@ -1265,28 +1241,9 @@ function Td.step(id, npc, br, rec, role, cur, now, ctx, place)
                         if o and not usable(c, now) then o = nil end
                     end
                 end
-                -- mod change: don't walk to a place that has no room for it now.
-                -- If it just asked for room to be made there, wait for that look-over;
-                -- only if nothing there can be taken out does it go somewhere else.
-                if o and c:getContentsWeight() + it:getUnequippedWeight() > c:getCapacity() then
-                    local asked = wantRoom[c]
-                    local memo = scans[place.key]
-                    local rescanned = asked and memo and memo.seen and memo.seen >= asked - FULL_MS
-                    if asked and now < asked and not rescanned then
-                        o, waitHere, waitingRoom = nil, true, true
-                    else
-                        fullUntil[c] = now + FULL_MS
-                        o, c, s = destOf(it)
-                        if o and (not usable(c, now) or c:getContentsWeight() + it:getUnequippedWeight() > c:getCapacity()) then o = nil end
-                    end
-                end
-                if waitHere then
-                    waits = waits + 1
-                elseif o then
-                    -- mod change: nearest destination first, not the first item's
+                if o then
                     local d = IsoUtils.DistanceToSquared(npc:getX(), npc:getY(), s:getX() + 0.5, s:getY() + 0.5)
-                        + (s:getZ() ~= math.floor(npc:getZ()) and 400 or 0)
-                    if not dBest or d < dBest then dobj, dc, dsq, dBest = o, c, s, d end
+                    if not dD or d < dD then dobj, dc, dsq, dD = o, c, s, d end
                 else
                     local ro, rc = place.placeFor(place, LOS.Storage.typeOf(it), it, npc:getX(), npc:getY(), true)
                     local room = ro ~= nil and not isFull(rc, now)
@@ -1299,11 +1256,6 @@ function Td.step(id, npc, br, rec, role, cur, now, ctx, place)
             end
             if #nowhere > 0 then leaveHere(id, npc, nowhere) end
             if not dobj then
-                if waitingRoom then
-                    -- short wait: the look-over that plans the room is coming
-                    br.tidyIdleUntil = now + 5000
-                    return false
-                end
                 if waits > 0 then return idle(id, br, now, "where its things go was not reached; it keeps them and tries again") end
                 return false
             end
@@ -1319,40 +1271,7 @@ function Td.step(id, npc, br, rec, role, cur, now, ctx, place)
                 return false
             end
             job = { kind = "put", object = dobj, container = dc, stand = stand }
-            br.tidyPutting = true
         else
-
-
-
-
-            local max = npc:getMaxWeight()
-            local w = max - LOS.Storage.carryRoom(npc)
-            local best, bestD, heavy = nil, nil, 0
-
-            local seen, scanning = lookOver(now, place)
-            if scanning and #seen == 0 then return false end
-            for _, t in ipairs(seen) do
-                if claimFree(t.key, id, now) then
-                    local fits = false
-                    for _, it in ipairs(t.items) do
-                        local iw = costOn(npc, it)
-                        if w + iw <= max * HAUL_FREE and fitsOn(npc, it, t.kind == "floor") then
-                            fits = true
-                            break
-                        end
-                    end
-                    if fits then
-                        local d = IsoUtils.DistanceToSquared(npc:getX(), npc:getY(), t.sq:getX() + 0.5, t.sq:getY() + 0.5)
-                        -- mod change: making room in a full container someone needs goes first
-                        if t.frees then d = d - 1000000 end
-                        -- the room it needs for what it carries comes before anything else
-                        if makeRoomC and t.c == makeRoomC and t.dest and t.dest.c ~= t.c then d = d - 2000000 end
-                        if not bestD or d < bestD then best, bestD = t, d end
-                    else
-                        heavy = heavy + 1
-                    end
-                end
-            end
             if not best then
                 if heavy > 0 then
                     return idle(id, br, now, string.format("it can't carry any more (%d place(s) left with only things too heavy for what it has on it)", heavy))
@@ -1360,6 +1279,7 @@ function Td.step(id, npc, br, rec, role, cur, now, ctx, place)
                 return idle(id, br, now, here .. " is in order")
             end
             claims[best.key] = { id = id, untilMs = now + CLAIM_MS }
+            br.tidyStops = (br.tidyStops or 0) + 1
 
             local picks = {}
 
@@ -1368,7 +1288,7 @@ function Td.step(id, npc, br, rec, role, cur, now, ctx, place)
             local Sc = LOS.Scavenge
             local hurt = best.kind ~= "floor" and Sc and Sc.hurtRoom and Sc.hurtRoom(npc) or nil
             for _, it in ipairs(best.items) do
-                local iw = costOn(npc, it)
+                local iw = best.kind == "floor" and it:getUnequippedWeight() or costOn(npc, it)
                 if w + iw <= max * HAUL_FREE and fitsOn(npc, it, best.kind == "floor") and (hurt == nil or iw <= hurt) then
                     table.insert(picks, it)
                     w = w + iw
@@ -1398,7 +1318,7 @@ function Td.step(id, npc, br, rec, role, cur, now, ctx, place)
                     if t ~= best and t.kind == "floor" and t.sq:getZ() == stand:getZ() and claimFree(t.key, id, now)
                             and IsoUtils.DistanceTo(t.sq:getX() + 0.5, t.sq:getY() + 0.5, stand:getX() + 0.5, stand:getY() + 0.5) <= 1.4 then
                         local it = t.items[1]
-                        local iw = costOn(npc, it)
+                        local iw = it:getUnequippedWeight()
                         if w + iw <= max * HAUL_FREE and fitsOn(npc, it, true) then
                             table.insert(picks, it)
                             table.insert(wos, t.wo)
@@ -1410,7 +1330,7 @@ function Td.step(id, npc, br, rec, role, cur, now, ctx, place)
                 end
             else
                 -- mod change: take everything out of this same container in one go,
-                -- whatever its destination, instead of one destination per trip.
+                -- whatever its destination, instead of one destination per trip
                 for _, t in ipairs(lookOver(now, place)) do
                     if t ~= best and t.kind == "container" and t.c == best.c and claimFree(t.key, id, now) then
                         local took = false
@@ -1431,12 +1351,7 @@ function Td.step(id, npc, br, rec, role, cur, now, ctx, place)
             job = { kind = best.kind == "floor" and "pickup" or "take", object = best.obj, container = best.c,
                     worldItem = best.wo, worldItems = wos, picks = picks, stand = stand, task = best.key,
                     into = tostring(best.dest.c:getType()), door = best.door, trunk = best.trunk }
-            if place.owner and (br.tidyStops or 0) == 0 then br.tidyTrips = (br.tidyTrips or 0) + 1 end
-            br.tidyStops = (br.tidyStops or 0) + 1
-            if br.tidyStops > 1 then
-                LOS.log("QOL TIDY npc=%d gathers more on the same trip: stop %d, %d thing(s) here, already carrying %d",
-                    id, br.tidyStops, #job.picks, #carriedTidy(npc))
-            end
+            if place.owner then br.tidyTrips = (br.tidyTrips or 0) + 1 end
         end
         job.at, job.tries = now, 0
         br.tidyJob, br.tidyWhy = job, nil
