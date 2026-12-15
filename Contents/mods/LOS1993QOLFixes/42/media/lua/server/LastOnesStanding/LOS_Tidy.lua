@@ -113,6 +113,8 @@ local fullUntil = {}
 -- mod change: full containers another chore (emptying a pack) asked to have room
 -- made in; the tidying takes out what doesn't belong there first (container -> until ms)
 local wantRoom = {}
+-- mod change: how many times each tidy spot couldn't be reached (task key -> count)
+local unreachedTries = {}
 local unreachedUntil = {}
 
 local function faction() return LOS.Orders and LOS.Orders.playerFaction() or nil end
@@ -522,11 +524,34 @@ end
 
 local looking, lastSlice = {}, 0
 local EMPTY = {}
+-- mod change: while a new look-over is under way, the last one is still used,
+-- minus what has been moved since (instead of "nothing to tidy" until it ends,
+-- which sent the tidier off to other chores after every trip).
+local function stillThere(list)
+    local out = {}
+    for _, t in ipairs(list or EMPTY) do
+        local keep = {}
+        for _, it in ipairs(t.items or EMPTY) do
+            if t.kind == "floor" then
+                if t.wo and t.wo:getSquare() and t.wo:getItem() == it then keep[#keep + 1] = it end
+            elseif t.c and it:getContainer() == t.c then
+                keep[#keep + 1] = it
+            end
+        end
+        if #keep > 0 then
+            local c = {}
+            for k, v in pairs(t) do c[k] = v end
+            c.items = keep
+            out[#out + 1] = c
+        end
+    end
+    return out
+end
+
 local function lookOver(now, place)
     local key = place.key
     local memo = scans[key]
     if memo and now < memo.at then return memo.list end
-    local stale = memo == nil or memo.at == 0
     if not coroutine then
         local out = scanBody(now, place)
         scans[key] = { list = out, at = now + SCAN_MS, seen = now }
@@ -534,14 +559,14 @@ local function lookOver(now, place)
     end
     local job = looking[key]
     if not job then
-        job = { co = coroutine.create(scanBody) }
+        job = { co = coroutine.create(scanBody), place = place, now = now }
         looking[key] = job
     end
     local t = getTimestampMs()
     if t - lastSlice >= SLICE_GAP_MS then
         lastSlice = t
         sliceUntil = t + SLICE_MS
-        local ok, out = coroutine.resume(job.co, now, place)
+        local ok, out = coroutine.resume(job.co, job.now, place)
         sliceUntil = nil
         if not ok then
             looking[key] = nil
@@ -550,18 +575,32 @@ local function lookOver(now, place)
         end
         if coroutine.status(job.co) == "dead" then
             looking[key] = nil
-            if job.redo then if stale then return EMPTY, true end return memo.list end
-            scans[key] = { list = out, at = now + SCAN_MS, seen = now }
-            return out
+            if not job.redo then
+                scans[key] = { list = out, at = now + SCAN_MS, seen = now }
+                return out
+            end
         end
     end
-    if stale then return EMPTY, true end
-    return memo.list
+    if not memo then return EMPTY, true end
+    if not memo.stillThere then memo.stillThere = stillThere(memo.list) end
+    return memo.stillThere, true
 end
+
+-- mod change: the look-over moves on every frame, not only when the tidier's
+-- turn to think comes round (with a big house it took a minute or more).
+LOS.onTick("Tidy.lookOver", function()
+    for _, job in pairs(looking) do
+        if job.place then
+            local ok, err = pcall(lookOver, getTimestampMs(), job.place)
+            if not ok then LOS.log("TIDY look-over: %s", tostring(err)) end
+        end
+        break
+    end
+end)
 
 
 local function forget(key)
-    if scans[key] then scans[key].at = 0 end
+    if scans[key] then scans[key].at, scans[key].stillThere = 0, nil end
     if looking[key] then looking[key].redo = true end
 end
 
@@ -1070,8 +1109,22 @@ local function tidyEnd(run, npc, how, why)
     end
     if how ~= "failed" or not (run.failedWalk or run.failedTake) then return end
     -- mod change: was claimed for this same survivor, which let it pick the same
-    -- unreachable spot again at once. Now nobody tries it for a while.
-    if job.task then claims[job.task] = { id = -1, untilMs = now + CLAIM_MS * 5 } end
+    -- unreachable spot again at once. Now nobody tries it for a while, longer each
+    -- time it fails again (10 minutes, then 30, then 2 hours), and every planned
+    -- move out of that same piece of furniture is left too, not tried one by one.
+    local leaveMs = CLAIM_MS * 5
+    if job.task then
+        local n = (unreachedTries[job.task] or 0) + 1
+        unreachedTries[job.task] = n
+        leaveMs = leaveMs * ((n >= 3 and 12) or (n == 2 and 3) or 1)
+        claims[job.task] = { id = -1, untilMs = now + leaveMs }
+    end
+    local memo = run.place and scans[run.place.key]
+    if job.kind ~= "put" and job.container and memo and memo.list then
+        for _, t in ipairs(memo.list) do
+            if t.kind == "container" and t.c == job.container then claims[t.key] = { id = -1, untilMs = now + leaveMs } end
+        end
+    end
 
 
 
@@ -1081,7 +1134,8 @@ local function tidyEnd(run, npc, how, why)
         LOS.log("TIDY npc=%d couldn't get to where things go (the %s at %d,%d): passed over for now, its things go elsewhere or wait", id,
             tostring(job.container:getType()), job.object and job.object:getX() or 0, job.object and job.object:getY() or 0)
     else
-        LOS.log("TIDY npc=%d couldn't get to the mess", id)
+        LOS.log("TIDY npc=%d couldn't get to the mess: it and everything else planned out of there is left for %d minutes",
+            id, math.floor(leaveMs / 60000))
     end
 end
 

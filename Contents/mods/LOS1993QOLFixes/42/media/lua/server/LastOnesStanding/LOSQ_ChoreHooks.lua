@@ -7,6 +7,7 @@
 --   (all three search every container in the base after "Use what's in the base")
 --   Wood    - stops at the log target
 --   Burn    - lets a burn go when the body it meant to light was moved
+--   Corpses - a body that can't be dragged out anywhere is left alone a while
 --   Walls, Barricade - name the job and what it needs in the materials question,
 --             and search the base after "Use what's in the base"
 
@@ -16,6 +17,7 @@ require "LastOnesStanding/LOS_Planks"
 require "LastOnesStanding/LOS_Clean"
 require "LastOnesStanding/LOS_Salvage"
 require "LastOnesStanding/LOS_Burn"
+require "LastOnesStanding/LOS_Corpses"
 require "LastOnesStanding/LOS_Wood"
 require "LastOnesStanding/LOS_Walls"
 require "LastOnesStanding/LOS_Barricade"
@@ -262,6 +264,46 @@ Wd.step = function(id, npc, br, rec, role, cur, now, ctx)
         br.woodJob = nil
         ISTimedActionQueue.clear(npc)
         return wait(br, "woodIdleUntil", "woodSaid", npc, now, ENOUGH_LOGS, "WOOD", id)
+    end
+    return r
+end
+
+-- Corpses -----------------------------------------------------------------------
+-- A body that can't be dragged out to any place for bodies (shut in a room, or on
+-- an upper floor with no way down): the original only gives up on the spot it
+-- tried and picks another, so the same survivor comes back for that body every
+-- minute. After two tries every survivor leaves it alone for longer and does
+-- something else (30 minutes, then 2 hours).
+
+local Co = LOS.Corpses
+local STUCK_TRIES = 2
+local stuck = setmetatable({}, { __mode = "k" })   -- body -> { n = tries, untilMs = ... }
+
+local function leaveStuck(br, now)
+    br.corpseSkip = br.corpseSkip or {}
+    for body, s in pairs(stuck) do
+        if s.untilMs and now < s.untilMs and (br.corpseSkip[body] or 0) < s.untilMs then br.corpseSkip[body] = s.untilMs end
+    end
+end
+
+local corpseStep = Co.step
+Co.step = function(id, npc, br, rec, role, cur, now, ctx)
+    now = now or getTimestampMs()
+    leaveStuck(br, now)
+    local job = br.corpse
+    local r = corpseStep(id, npc, br, rec, role, cur, now, ctx)
+    if job and job.over and job.overWhy == "no way there" and job.body then
+        local s = stuck[job.body] or { n = 0 }
+        stuck[job.body] = s
+        s.n = s.n + 1
+        if s.n >= STUCK_TRIES then
+            local leave = (s.n >= STUCK_TRIES + 2) and 7200000 or 1800000
+            s.untilMs = now + leave
+            leaveStuck(br, now)
+            local sq = job.body:getSquare()
+            LOS.log("QOL BODY npc=%d: no way out with the body at %s after %d tries: everyone leaves it for %d minutes",
+                id, sq and string.format("%d,%d,%d", sq:getX(), sq:getY(), sq:getZ()) or "?", s.n, math.floor(leave / 60000))
+        end
     end
     return r
 end
