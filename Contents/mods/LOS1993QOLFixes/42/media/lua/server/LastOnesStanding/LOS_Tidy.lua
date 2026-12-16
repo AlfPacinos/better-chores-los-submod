@@ -61,19 +61,17 @@ LOS.Tidy = Td
 local SCAN_MS = 45000
 
 
-local SLICE_MS, SLICE_GAP_MS = 4, 12
 local IDLE_MS = 90000
 local CLAIM_MS = 120000
 
 
 local REPEAT_LEAVE_MS = 600000
-local HAUL_FREE = 1.0
+local HAUL_FREE = 1.25
 local TOO_HEAVY = 8
 local LEAVE_HOURS = 24
 
 
-local MAX_STOPS = 4
-local GATHER_REACH = 15
+local GATHER_REACH = 25
 local FULL_MS = 600000
 
 
@@ -110,16 +108,24 @@ local PREFER = { clothing = { wardrobe = true, dresser = true }, medical = { med
 local scans = {}
 local claims = {}
 local fullUntil = {}
--- mod change: full containers another chore (emptying a pack) asked to have room
--- made in; the tidying takes out what doesn't belong there first (container -> until ms)
-local wantRoom = {}
--- mod change: how many times each tidy spot couldn't be reached (task key -> count)
-local unreachedTries = {}
 local unreachedUntil = {}
+local modData
+-- Better Chores hook state (LOSQ_TidyHooks.lua)
+local wantRoom = {}
+local unreachedTries = {}
+local failedStandUntil = {}
 
 local function faction() return LOS.Orders and LOS.Orders.playerFaction() or nil end
 
 local function keyOfSquare(sq) return sq:getX() .. "," .. sq:getY() .. "," .. sq:getZ() end
+
+local function containerKey(c)
+    if not c then return nil end
+    local obj = (c.getParent and c:getParent()) or nil
+    local sq = (obj and obj.getSquare and obj:getSquare()) or nil
+    if sq then return tostring(c:getType()) .. "@" .. sq:getX() .. "," .. sq:getY() .. "," .. sq:getZ() end
+    return tostring(c)
+end
 
 
 
@@ -154,11 +160,13 @@ local function holdsKind(mark, kind)
 end
 
 local function isFull(c, now)
-    return fullUntil[c] ~= nil and now < fullUntil[c]
+    local k = containerKey(c)
+    return fullUntil[k] ~= nil and now < fullUntil[k]
 end
 
 local function usable(c, now)
-    return not isFull(c, now) and not (unreachedUntil[c] and now < unreachedUntil[c])
+    local k = containerKey(c)
+    return not isFull(c, now) and not (unreachedUntil[k] and now < unreachedUntil[k])
 end
 
 
@@ -217,7 +225,8 @@ local function homePlaceFor(place, kind, item, x, y, reachedOrNot)
     local now = getTimestampMs()
     local function usable(c)
         if reachedOrNot then return not isFull(c, now) end
-        return not isFull(c, now) and not (unreachedUntil[c] and now < unreachedUntil[c])
+        local k = containerKey(c)
+        return not isFull(c, now) and not (unreachedUntil[k] and now < unreachedUntil[k])
     end
     if LOS.Storage.perishable(kind) then
         local e = LOS.Storage.nearestCold(place.cold, x, y, LOS.Storage.coldFirst(item))
@@ -297,10 +306,7 @@ local function packedBag(it)
 end
 
 
-local sliceUntil = nil
-local function pause()
-    if sliceUntil and getTimestampMs() >= sliceUntil then coroutine.yield() end
-end
+
 
 
 
@@ -315,7 +321,6 @@ local function scanBody(now, place)
     local row = nil
     LOS.eachSquare(place.parts, function(sq, x, y)
         if y ~= row then
-            if row then pause() end
             row = y
         end
         local wos = (not place.building or sq:getBuilding() == place.building) and sq:getWorldObjects()
@@ -357,7 +362,7 @@ local function scanBody(now, place)
         local mainC = {}
         for _, e in ipairs(St.mains()) do
             mainC[e.c] = true
-            if not St.cooksIn(e.c) then table.insert(sources, { obj = e.obj, c = e.c, sq = e.sq, mark = markOf(e.obj) }) end
+            if not St.cooksIn(e.c) then table.insert(sources, { obj = e.obj, c = e.c, sq = e.sq, mark = markOf(e.obj), main = true }) end
         end
         for _, mark in pairs(St.marks()) do
             if type(mark) == "table" and mark.x and not mark.private and mark.types and St.inBase(mark.x, mark.y) then
@@ -371,7 +376,6 @@ local function scanBody(now, place)
         row = nil
         LOS.eachSquare(place.parts, function(sq, x, y)
             if y ~= row then
-                if row then pause() end
                 row = y
             end
             local objs = sq:getObjects()
@@ -413,7 +417,6 @@ local function scanBody(now, place)
         local cars = LOS.vehicles and LOS.vehicles()
         for vi = 0, (cars and cars:size() or 0) - 1 do
             local v = cars:get(vi)
-            pause()
             if v and not v:getDriver() and math.abs(v:getCurrentSpeedKmHour()) < 1 and St.inBase(v:getX(), v:getY()) then
                 for pi = 0, v:getPartCount() - 1 do
                     local part = v:getPartByIndex(pi)
@@ -445,7 +448,6 @@ local function scanBody(now, place)
         return best
     end
     for _, e in ipairs(homeless) do
-        pause()
         local sp = spareFor(e.items[1], e.sq, nil)
         if sp then
             e.dest = { obj = sp.obj, c = sp.c, sq = sp.sq }
@@ -453,7 +455,6 @@ local function scanBody(now, place)
         end
     end
     for _, src in ipairs(sources) do
-        pause()
         local byDest = {}
         local items = src.c:getItems()
         local anySrc = not src.house and not src.trunk and takesAnything(src.mark)
@@ -469,33 +470,19 @@ local function scanBody(now, place)
 
 
 
-                right = kind == "media" or holdsKind(src.mark, kind)
-
-
-
-                -- mod change: perishables leave a shelf for a working fridge or freezer with
-                -- room, even a shelf marked for that food (LOSQ_Cold picks the cold place)
-                if right and St.perishable(kind) and not src.cold and not COLD[src.c:getType()] then
-                    local _, _, _, what = St.placeFor(kind, src.sq:getX(), src.sq:getY(), it)
-                    if what == "cold" then right = false end
-                end
+                -- Better Chores hook (LOSQ_TidyHooks.lua): main storage sorts into marked boxes;
+                -- perishables go to a working fridge or freezer first
+                right = LOS.QTidy.rightFor(src, kind, it)
             end
-
-            -- mod change: food in a fridge or freezer without power goes back to the shelves
-            local deadCold = src.cold and not src.house and instanceof(it, "Food") and not src.c:isPowered()
+            -- Better Chores hook: food in a fridge or freezer without power goes to the shelves
+            local deadCold = LOS.QTidy.deadCold(src, it)
             if deadCold then right = false end
 
             local stray = kind == nil and not src.house and not anySrc and src.mark ~= nil and not place.list
             if ((kind and not right) or stray) and not NOT_TIDIED[it:getFullType()] and not (src.cold and not deadCold and instanceof(it, "Food")) then
                 local dobj, dc, dsq, marked = place.placeFor(place, kind, it, src.sq:getX(), src.sq:getY())
-
-
                 local ok = marked or (not src.house and not anySrc and dobj ~= nil and takesAnything(markOf(dobj)))
-                if deadCold and dobj then
-                    -- anywhere that keeps food will do, but not another fridge without power
-                    ok = not (COLD[dc:getType()] and not dc:isPowered())
-                    if ok then LOS.log("QOL COLD the %s at %d,%d has no power: %s goes to %s", tostring(src.c:getType()), src.sq:getX(), src.sq:getY(), it:getFullType(), tostring(dc:getType())) end
-                end
+                if deadCold and dobj then ok = LOS.QTidy.deadColdDest(dc) end
 
                 if not (dobj and ok) and not src.house and not anySrc and not place.list then
                     local sp = spareFor(it, src.sq, src.c)
@@ -506,7 +493,7 @@ local function scanBody(now, place)
                     if not e then
                         e = { key = "cont:" .. keyOfSquare(src.sq) .. ">" .. keyOfSquare(dsq), kind = "container", sq = src.sq,
                               obj = src.obj, c = src.c, items = {}, dest = { obj = dobj, c = dc, sq = dsq },
-                              trunk = src.trunk, door = src.door }
+                              trunk = src.trunk, door = src.door, main = src.main }
                         byDest[dc] = e
                         table.insert(out, e)
                     end
@@ -522,89 +509,19 @@ end
 
 
 
-local looking, lastSlice = {}, 0
-local EMPTY = {}
--- mod change: while a new look-over is under way, the last one is still used,
--- minus what has been moved since (instead of "nothing to tidy" until it ends,
--- which sent the tidier off to other chores after every trip).
-local function stillThere(list)
-    local out = {}
-    for _, t in ipairs(list or EMPTY) do
-        local keep = {}
-        for _, it in ipairs(t.items or EMPTY) do
-            if t.kind == "floor" then
-                if t.wo and t.wo:getSquare() and t.wo:getItem() == it then keep[#keep + 1] = it end
-            elseif t.c and it:getContainer() == t.c then
-                keep[#keep + 1] = it
-            end
-        end
-        if #keep > 0 then
-            local c = {}
-            for k, v in pairs(t) do c[k] = v end
-            c.items = keep
-            out[#out + 1] = c
-        end
-    end
-    return out
-end
-
+-- Synchronous, throttled scan: simpler and more predictable than the old
+-- coroutine-sliced version.
 local function lookOver(now, place)
     local key = place.key
     local memo = scans[key]
     if memo and now < memo.at then return memo.list end
-    if not coroutine then
-        local out = scanBody(now, place)
-        scans[key] = { list = out, at = now + SCAN_MS, seen = now }
-        return out
-    end
-    local job = looking[key]
-    if not job then
-        job = { co = coroutine.create(scanBody), place = place, now = now }
-        looking[key] = job
-    end
-    local t = getTimestampMs()
-    if t - lastSlice >= SLICE_GAP_MS then
-        lastSlice = t
-        sliceUntil = t + SLICE_MS
-        local ok, out = coroutine.resume(job.co, job.now, place)
-        sliceUntil = nil
-        if not ok then
-            looking[key] = nil
-            scans[key] = { list = EMPTY, at = now + SCAN_MS, seen = now }
-            error(out)
-        end
-        if coroutine.status(job.co) == "dead" then
-            looking[key] = nil
-            if not job.redo then
-                scans[key] = { list = out, at = now + SCAN_MS, seen = now }
-                return out
-            end
-        end
-    end
-    if not memo then return EMPTY, true end
-    if not memo.stillThere then memo.stillThere = stillThere(memo.list) end
-    return memo.stillThere, true
+    local out = scanBody(now, place)
+    scans[key] = { list = out, at = now + SCAN_MS, seen = now }
+    return out
 end
-
--- mod change: the look-over moves on every frame, not only when the tidier's
--- turn to think comes round (with a big house it took a minute or more).
-LOS.onTick("Tidy.lookOver", function()
-    for _, job in pairs(looking) do
-        if job.place then
-            local ok, err = pcall(lookOver, getTimestampMs(), job.place)
-            if not ok then LOS.log("TIDY look-over: %s", tostring(err)) end
-        end
-        break
-    end
-end)
-
-
 local function forget(key)
-    if scans[key] then scans[key].at, scans[key].stillThere = 0, nil end
-    if looking[key] then looking[key].redo = true end
+    if scans[key] then scans[key].at = 0 end
 end
-
-
 
 function Td.left(key)
     local memo = scans[key]
@@ -653,7 +570,6 @@ local function fitsOn(npc, it, floor)
     if Sc.hurtRoom and Sc.costIn and Sc.costIn(dest, it) > Sc.hurtRoom(npc) then return false end
     return true
 end
-Td._fitsOn = fitsOn
 
 
 
@@ -664,12 +580,9 @@ local function costOn(npc, it)
     local dest = Sc.roomIn(npc, it, Sc.packed == nil or Sc.packed(it)) or npc:getInventory()
     return Sc.costIn(dest, it)
 end
-Td._costOn = costOn
 
 local function claimFree(key, id, now)
     local c = claims[key]
-
-
     if c and c.id == -1 then return now >= c.untilMs end
     return not c or c.id == id or now >= c.untilMs or not LOS.Bodies.byId[c.id]
 end
@@ -1023,8 +936,6 @@ local function prune(now)
     for _, k in ipairs(old) do homes[k] = nil end
     return n + #old
 end
-Td._prune = prune
-Td._tables = function() return claims, fullUntil, homes, unreachedUntil end
 
 
 
@@ -1055,8 +966,7 @@ local function atMess(run, step, npc)
 
                 local a = LOSPickUp:new(npc, wo, false, { onTaken = function(_, it)
                     it:getModData().LOS_Tidy = true
-                    -- mod change: into the backpack if it fits
-                    if LOS.Scavenge and LOS.Scavenge.stow then LOS.Scavenge.stow(npc, it) end
+                    LOS.QTidy.stowed(npc, it)   -- Better Chores hook: into the backpack if it fits
                 end })
                 a.tag = "tidy"
                 acts[#acts + 1] = a
@@ -1108,38 +1018,11 @@ local function tidyEnd(run, npc, how, why)
         return
     end
     if how ~= "failed" or not (run.failedWalk or run.failedTake) then return end
-    -- mod change: was claimed for this same survivor, which let it pick the same
-    -- unreachable spot again at once. Now nobody tries it for a while, longer each
-    -- time it fails again (10 minutes, then 30, then 2 hours), and every planned
-    -- move out of that same piece of furniture is left too, not tried one by one.
-    local leaveMs = CLAIM_MS * 5
-    if job.task then
-        local n = (unreachedTries[job.task] or 0) + 1
-        unreachedTries[job.task] = n
-        leaveMs = leaveMs * ((n >= 3 and 12) or (n == 2 and 3) or 1)
-        claims[job.task] = { id = -1, untilMs = now + leaveMs }
-    end
-    local memo = run.place and scans[run.place.key]
-    if job.kind ~= "put" and job.container and memo and memo.list then
-        for _, t in ipairs(memo.list) do
-            if t.kind == "container" and t.c == job.container then claims[t.key] = { id = -1, untilMs = now + leaveMs } end
-        end
-    end
-
-
-
-
-    if job.kind == "put" and job.container then
-        unreachedUntil[job.container] = now + UNREACHED_MS
-        LOS.log("TIDY npc=%d couldn't get to where things go (the %s at %d,%d): passed over for now, its things go elsewhere or wait", id,
-            tostring(job.container:getType()), job.object and job.object:getX() or 0, job.object and job.object:getY() or 0)
-    else
-        LOS.log("TIDY npc=%d couldn't get to the mess: it and everything else planned out of there is left for %d minutes",
-            id, math.floor(leaveMs / 60000))
-    end
+    -- Better Chores hook (LOSQ_TidyHooks.lua): failed sides, longer retries, leave a stuck spot alone
+    LOS.QTidy.onFail(id, job, run, now, claims, unreachedTries, failedStandUntil)
 end
 
--- mod change: another chore (emptying a pack into its own place) found that place
+-- Better Chores hook: another chore (emptying a pack into its own place) found that place
 -- full; the tidying takes out what doesn't belong there first.
 function Td.askRoom(c)
     if c then wantRoom[c] = getTimestampMs() + FULL_MS end
@@ -1197,7 +1080,7 @@ function Td.step(id, npc, br, rec, role, cur, now, ctx, place)
             end
         end
         if left > 0 then
-            fullUntil[put] = now + FULL_MS
+            fullUntil[containerKey(put)] = now + FULL_MS
             br.tidyMakeRoom = put
             LOS.log("TIDY npc=%d: the place it was putting things in is full; %d thing(s) left on it", id, left)
         end
@@ -1218,8 +1101,8 @@ function Td.step(id, npc, br, rec, role, cur, now, ctx, place)
 
         for _, it in ipairs(carrying) do
             local o, c = destOf(it)
-            if o and usable(c, now) and not c:hasRoomFor(npc, it) then
-                fullUntil[c] = now + FULL_MS
+                            if o and usable(c, now) and not c:hasRoomFor(npc, it) then
+                    fullUntil[containerKey(c)] = now + FULL_MS
                 br.tidyMakeRoom = br.tidyMakeRoom or c
                 LOS.log("TIDY npc=%d: no room in the %s for what it carries: passed over", id, tostring(c:getType()))
             end
@@ -1232,45 +1115,19 @@ function Td.step(id, npc, br, rec, role, cur, now, ctx, place)
 
         local max = npc:getMaxWeight()
         local w = max - LOS.Storage.carryRoom(npc)
-        local best, bestD, heavy = nil, nil, 0
-        if #carrying == 0 then br.tidyStops = 0 end
-        local gathers = #carrying == 0 or (br.tidyStops or 0) < MAX_STOPS
+        local best, heavy = nil, 0
         local roomFor = br.tidyMakeRoom
         br.tidyMakeRoom = nil
-        if gathers or roomFor then
-
-            local seen, scanning = lookOver(now, place)
-            if #carrying == 0 and scanning and #seen == 0 then return false end
-            local reach2 = #carrying > 0 and GATHER_REACH * GATHER_REACH or nil
-            for _, t in ipairs(seen) do
-                if claimFree(t.key, id, now) then
-                    local fits = false
-                    for _, it in ipairs(t.items) do
-                        local iw = t.kind == "floor" and it:getUnequippedWeight() or costOn(npc, it)
-                        if w + iw <= max * HAUL_FREE and fitsOn(npc, it, t.kind == "floor") then
-                            fits = true
-                            break
-                        end
-                    end
-                    if fits then
-                        local d = IsoUtils.DistanceToSquared(npc:getX(), npc:getY(), t.sq:getX() + 0.5, t.sq:getY() + 0.5)
-                        if roomFor and t.c == roomFor then
-                            d = -1
-                        elseif wantRoom[t.c] and now < wantRoom[t.c] and t.dest and t.dest.c ~= t.c then
-                            d = 0   -- mod change: room another chore asked for
-                        elseif not gathers or (reach2 and d > reach2) then
-                            d = nil
-                        end
-                        if d and (not bestD or d < bestD) then best, bestD = t, d end
-                    else
-                        heavy = heavy + 1
-                    end
-                end
-            end
-            if best and roomFor and best.c == roomFor then
-                fullUntil[roomFor] = nil
-                LOS.log("TIDY npc=%d makes room in the %s: what doesn't belong in it comes out first", id, tostring(roomFor:getType()))
-            end
+        local seen, scanning = lookOver(now, place)
+        if #carrying == 0 and scanning and #seen == 0 then return false end
+        local reach2 = #carrying > 0 and GATHER_REACH * GATHER_REACH or nil
+        -- Better Chores hook (LOSQ_TidyHooks.lua): mixed loads, room-making priority, side search;
+        -- keep taking nearby mess, any container or floor, until the load is full
+        best, heavy = LOS.QTidy.choose(npc, id, br, seen, now, max, w, reach2, roomFor,
+            claimFree, costOn, fitsOn, wantRoom, failedStandUntil)
+        if best and roomFor and best.c == roomFor then
+            fullUntil[containerKey(roomFor)] = nil
+            LOS.log("TIDY npc=%d makes room in the %s: what doesn't belong in it comes out first", id, tostring(roomFor:getType()))
         end
         if #carrying > 0 and not best then
 
@@ -1313,13 +1170,13 @@ function Td.step(id, npc, br, rec, role, cur, now, ctx, place)
                 if waits > 0 then return idle(id, br, now, "where its things go was not reached; it keeps them and tries again") end
                 return false
             end
-            local stand = LOS.Scavenge.standingSquare(npc, dsq)
+            local stand = LOS.QTidy.standingSquare(npc, dsq, br, now, failedStandUntil)
             if not stand then
 
 
 
 
-                unreachedUntil[dc] = now + UNREACHED_MS
+                unreachedUntil[containerKey(dc)] = now + UNREACHED_MS
                 LOS.log("TIDY npc=%d can't reach the %s at %d,%d: passed over for now, its things go elsewhere or wait", id,
                     tostring(dc:getType()), dsq:getX(), dsq:getY())
                 return false
@@ -1354,7 +1211,7 @@ function Td.step(id, npc, br, rec, role, cur, now, ctx, place)
             if best.kind == "floor" and best.sq:isFree(false) then
                 stand = best.sq
             else
-                stand = LOS.Scavenge.standingSquare(npc, best.sq)
+                stand = LOS.QTidy.standingSquare(npc, best.sq, br, now, failedStandUntil)
             end
             if not stand then
                 claims[best.key] = { id = id, untilMs = now + CLAIM_MS * 5 }
@@ -1383,24 +1240,10 @@ function Td.step(id, npc, br, rec, role, cur, now, ctx, place)
                     end
                 end
             else
-                -- mod change: take everything out of this same container in one go,
-                -- whatever its destination, instead of one destination per trip
-                for _, t in ipairs(lookOver(now, place)) do
-                    if t ~= best and t.kind == "container" and t.c == best.c and claimFree(t.key, id, now) then
-                        local took = false
-                        for _, it in ipairs(t.items) do
-                            local iw = costOn(npc, it)
-                            if w + iw <= max * HAUL_FREE and fitsOn(npc, it, false) and (hurt == nil or iw <= hurt) then
-                                table.insert(picks, it)
-                                br.tidyDests[it] = t.dest
-                                w = w + iw
-                                if hurt then hurt = hurt - iw end
-                                took = true
-                            end
-                        end
-                        if took then claims[t.key] = { id = id, untilMs = now + CLAIM_MS } end
-                    end
-                end
+                -- Better Chores hook (LOSQ_TidyHooks.lua): take everything that fits out of this
+                -- container in one go, whatever its destination
+                w, hurt = LOS.QTidy.takeMore(npc, id, br, now, place, best, picks, w, hurt, max,
+                    lookOver, costOn, fitsOn, claims, claimFree)
             end
             job = { kind = best.kind == "floor" and "pickup" or "take", object = best.obj, container = best.c,
                     worldItem = best.wo, worldItems = wos, picks = picks, stand = stand, task = best.key,
@@ -1444,5 +1287,29 @@ if ISOpenVehicleDoor and ISOpenVehicleDoor.selectContainerInLootWindow then
         return select(self)
     end
 end
+
+local function initTidyModData()
+    -- Only the unreachable-spot counts are safe to persist; the time-based
+    -- tables stay in memory so a save/load cannot leave stale skips behind.
+    unreachedTries = unreachedTries or {}
+    if not (ModData and ModData.getOrCreate) then return end
+    local ok, md = pcall(ModData.getOrCreate, "LOS1993QOLFixes_Tidy")
+    if not ok or type(md) ~= "table" then return end
+    modData = md
+    if type(md.unreachedTries) == "table" then
+        unreachedTries = md.unreachedTries
+    else
+        md.unreachedTries = unreachedTries
+    end
+end
+if Events and Events.OnInitGlobalModData then
+    Events.OnInitGlobalModData.Add(function() pcall(initTidyModData) end)
+end
+pcall(initTidyModData)
+claims = claims or {}
+fullUntil = fullUntil or {}
+unreachedUntil = unreachedUntil or {}
+unreachedTries = unreachedTries or {}
+failedStandUntil = failedStandUntil or {}
 
 return Td

@@ -9,12 +9,19 @@ require "LastOnesStanding/LOS_Core"
 require "LastOnesStanding/LOS_Needs"
 require "LastOnesStanding/LOS_Water"
 require "LastOnesStanding/LOS_Storage"
+require "LastOnesStanding/LOS_Mind"
+require "LastOnesStanding/LOSQ_Targets"
 
 local LOS = LastOnesStanding
 local T = LOS.QTapFirst or {}
 if T.hooked then return T end
 T.hooked = true
 LOS.QTapFirst = T
+local function sb(name) return not (SandboxVars and SandboxVars.LOS1993QOLFixes and SandboxVars.LOS1993QOLFixes[name] == false) end
+if not sb("EnableTapFirst") then
+    print("[LOSQ] tap-first disabled by sandbox option")
+    return T
+end
 
 local W, N, St = LOS.Water, LOS.Needs, LOS.Storage
 local TAP_REACH = 25     -- tiles
@@ -22,20 +29,14 @@ local TAP_MS = 30000     -- how long "is there a tap near" is remembered
 local DYING = 0.84       -- this thirsty, they drink whatever is closest (as the original)
 
 -- The nearest working tap (clean water indoors, like a sink) within radius tiles, or nil.
-function T.nearTap(npc, radius, skip)
-    local nowMs = getTimestampMs()
+function T.nearTap(npc, radius)
     local best, bestD = nil, nil
     LOS.eachNear(math.floor(npc:getX()), math.floor(npc:getY()), math.floor(npc:getZ()), radius, function(sq, d)
         if bestD and d >= bestD then return false end
         if sq:getRoom() == nil then return false end
-        if skip then
-            local u = skip[sq:getX() .. "," .. sq:getY() .. "," .. sq:getZ()]
-            if u and nowMs < u then return false end
-        end
         local objs = sq:getObjects()
         for i = 0, (objs and objs:size() or 0) - 1 do
-            local o = objs:get(i)
-            if W.isCleanSource(o) then
+            if W.isCleanSource(objs:get(i)) then
                 if LOS.Scavenge.standingSquare(npc, sq) then best, bestD = sq, d end
                 break
             end
@@ -47,19 +48,19 @@ end
 
 -- Whether a working tap is within reach of this survivor, remembered for a while.
 local cache = setmetatable({}, { __mode = "k" })
-function T.tapNear(npc, skip)
+function T.tapNear(npc)
     local c = cache[npc]
     local now = getTimestampMs()
     if c and now < c.untilMs then return c.sq ~= nil end
-    local sq = T.nearTap(npc, TAP_REACH, skip)
+    local sq = T.nearTap(npc, TAP_REACH)
     cache[npc] = { sq = sq, untilMs = now + TAP_MS }
     return sq ~= nil
 end
 
-local function tapFirst(npc, skip)
+local function tapFirst(npc)
     if not N.isThirsty(npc) then return false end
     if npc:getStats():get(CharacterStat.THIRST) >= DYING then return false end
-    return T.tapNear(npc, skip)
+    return T.tapNear(npc)
 end
 
 -- While the water chore decides: a survivor near a working tap doesn't count the
@@ -67,16 +68,15 @@ end
 local inStep = nil
 local carries = N.carries
 N.carries = function(npc, what, ...)
-    if what == "water" and inStep == npc and tapFirst(npc, nil) then return false end
+    if what == "water" and inStep == npc and tapFirst(npc) then return false end
     return carries(npc, what, ...)
 end
 local resupply = St.resupplySource
 St.resupplySource = function(npc, needs, ...)
-    if inStep == npc and needs and needs.water and tapFirst(npc, nil) then return nil end
+    if inStep == npc and needs and needs.water and tapFirst(npc) then return nil end
     return resupply(npc, needs, ...)
 end
 
-local said = {}
 local waterStep = W.step
 W.step = function(id, npc, br, ...)
     local prev = inStep
@@ -88,10 +88,11 @@ W.step = function(id, npc, br, ...)
 end
 
 -- Drinking a carried bottle on the spot: not while a working tap is within reach.
+local said = {}
 local nextJob = N.nextJob
 N.nextJob = function(npc, ...)
     local a, why = nextJob(npc, ...)
-    if a and a.Type == "ISDrinkFluidAction" and tapFirst(npc, nil) then
+    if a and a.Type == "ISDrinkFluidAction" and tapFirst(npc) then
         local now = getTimestampMs()
         if now >= (said[npc] or 0) then
             said[npc] = now + 60000
@@ -100,6 +101,57 @@ N.nextJob = function(npc, ...)
         return nil
     end
     return a, why
+end
+
+-- Suppress the original water request when the companion can already get a
+-- clean, non-alcoholic drink: a working tap, a drink in their inventory, or
+-- drinks stored in the base (water, soda, juice, cartons, and similar items).
+local Mi = LOS.Mind
+if Mi and Mi.step then
+    local mindStep = Mi.step
+
+    local inventoryDrink = setmetatable({}, { __mode = "k" })
+    local function carriesDrink(npc)
+        local now = getTimestampMs()
+        local cached = inventoryDrink[npc]
+        if cached and now < cached.untilMs then return cached.value end
+        local found = N.takeOne(npc, "water") ~= nil
+        inventoryDrink[npc] = { value = found, untilMs = now + 10000 }
+        return found
+    end
+
+    local function hasDrinkAvailable(npc)
+        if T.tapNear(npc) then return true, true end
+        if carriesDrink(npc) then return true, false end
+        local targets = LOS.QTargets
+        if targets and targets.count and targets.count("water") > 0.05 then return true, false end
+        return false, false
+    end
+
+    Mi.step = function(id, npc, br, rec, role, cur, now, ...)
+        if role ~= "companion" or cur then
+            return mindStep(id, npc, br, rec, role, cur, now, ...)
+        end
+        local available, tapAvailable = hasDrinkAvailable(npc)
+        if not available then return mindStep(id, npc, br, rec, role, cur, now, ...) end
+        if tapAvailable and N.isThirsty(npc) then
+            br.waterAsked = now
+            br.nextWaterCheck = 0
+        end
+        local trade = LOS.Trade
+        if not trade or not trade.shortOf then return mindStep(id, npc, br, rec, role, cur, now, ...) end
+
+        local shortOf = trade.shortOf
+        trade.shortOf = function(target, ...)
+            local short = shortOf(target, ...)
+            if target == npc and type(short) == "table" then short.water = nil end
+            return short
+        end
+        local ok, a, b = pcall(mindStep, id, npc, br, rec, role, cur, now, ...)
+        trade.shortOf = shortOf
+        if not ok then error(a, 0) end
+        return a, b
+    end
 end
 
 return T

@@ -1,0 +1,287 @@
+-- Better Chores - A Last Ones Standing Submod
+-- The submod's tidy changes, kept here as hooks and not as an edited copy of
+-- LOS_Tidy.lua. The original file loads unchanged; this file only adds what the
+-- tidy calls at a few small points:
+--   standingSquare - side search (sides, then corners, then any free side) with a
+--                    short memory and a longer leave for a side that failed
+--   choose         - mixed loads: no item type per trip; room-making first; food first,
+--                    then main storage, then the rest; side search; keep taking nearby
+--                    mess until the load is full (heavy load)
+--   takeMore       - take everything that fits out of one container in one go, whatever its destination
+--   onFail         - a failed side is left for 5/10/30 minutes so the next try
+--                    picks another side; an unreachable mess is left longer each time
+--   rightFor/deadCold - main storage sorts into marked boxes; food in a fridge or
+--                    freezer without power goes to the shelves
+--   stowed         - things picked up off the floor go into the backpack
+
+require "LastOnesStanding/LOS_Core"
+require "LastOnesStanding/LOS_Storage"
+require "LastOnesStanding/LOS_Scavenge"
+require "LastOnesStanding/LOS_Steps"
+require "LastOnesStanding/LOS_Tidy"
+
+local LOS = LastOnesStanding
+local Q = LOS.QTidy or {}
+local function sb(name)
+    return not (SandboxVars and SandboxVars.LOS1993QOLFixes and SandboxVars.LOS1993QOLFixes[name] == false)
+end
+Q.sb = sb
+-- Set LOS.QTidy.debug = true in the Lua console for extra tidy diagnostics.
+Q.debug = Q.debug or sb("EnableDebug")
+if Q.hooked then return Q end
+Q.hooked = true
+LOS.QTidy = Q
+
+local St = LOS.Storage
+local COLD = { fridge = true, freezer = true }
+local FOOD = { dryfood = true, freshfood = true, usefirst = true }
+
+-- Same numbers as the matching locals in LOS_Tidy.lua.
+local CLAIM_MS = 120000
+local HAUL_FREE = 1.25
+
+local function keyOfSquare(sq) return sq:getX() .. "," .. sq:getY() .. "," .. sq:getZ() end
+
+-- Side search ------------------------------------------------------------------
+
+local SIDES = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } }
+local CORNERS = { { 1, 1 }, { 1, -1 }, { -1, 1 }, { -1, -1 } }
+-- Shared by every survivor: one remembered spot per target keeps them from
+-- searching the same sides again and helps them use the same approach.
+local standCache = {}
+local STAND_MS = 1500
+-- How many times each approach square has failed; grows the skip time.
+local failedStandCounts = {}
+
+function Q.standingSquare(npc, target, br, now, failedStandUntil)
+    if not target then return nil end
+    if not sb("EnableFailedSideMemory") then failedStandUntil = {} end
+    failedStandUntil = failedStandUntil or {}
+    local npcId = npc and npc:getID() or 0
+    local cache = standCache[npcId]
+    if not cache then cache = {}; standCache[npcId] = cache end
+    local tkey = keyOfSquare(target)
+    local hit = cache[tkey]
+    if hit and now < hit.untilMs then
+        local sq = hit.sq
+        if sq == nil or (not (failedStandUntil[keyOfSquare(sq)] and now < failedStandUntil[keyOfSquare(sq)])
+                and not (LOS.Steps and LOS.Steps.resting and LOS.Steps.resting(br, sq, now))) then
+            return sq
+        end
+    end
+    local function open(sq)
+        if not sq or not sq:isFree(false) then return false end
+        local key = keyOfSquare(sq)
+        if failedStandUntil[key] and now < failedStandUntil[key] then return false end
+        if LOS.Steps and LOS.Steps.resting and LOS.Steps.resting(br, sq, now) then return false end
+        return true
+    end
+    local best, bestD = nil, nil
+    local cell = getCell()
+    -- Sides first, then corners, by distance. Strict: respect walls between squares.
+    -- Lenient: any open square, for when the wall check leaves nothing.
+    local function find(lenient)
+        local function check(sq, corner)
+            if not open(sq) then return end
+            if not lenient then
+                if corner and not sq:canReachTo(target) then return end
+                if not corner and sq:isBlockedTo(target) then return end
+            else
+                -- Even the fallback must be able to reach the target.
+                if not sq:canReachTo(target) then return end
+            end
+            local d = IsoUtils.DistanceTo(npc:getX(), npc:getY(), sq:getX() + 0.5, sq:getY() + 0.5)
+            if not bestD or d < bestD then best, bestD = sq, d end
+        end
+        for _, s in ipairs(SIDES) do
+            check(cell:getGridSquare(target:getX() + s[1], target:getY() + s[2], target:getZ()), false)
+        end
+        if not best then
+            for _, s in ipairs(CORNERS) do
+                check(cell:getGridSquare(target:getX() + s[1], target:getY() + s[2], target:getZ()), true)
+            end
+        end
+    end
+    find(false)
+    if not best then find(true) end
+    -- Last: the container's own tile, if the game says it is free.
+    if not best and open(target) then best = target end
+    cache[tkey] = { sq = best, untilMs = now + STAND_MS }
+    if not best and Q.debug then LOS.log("TIDY DEBUG npc=%d no approach square for %s", npc and npc:getID() or -1, keyOfSquare(target)) end
+    if best and LOS.noteStand then LOS.noteStand(best, target) end
+    return best
+end
+
+-- Look-over --------------------------------------------------------------------
+
+
+-- Choosing what to pick up ------------------------------------------------------
+
+-- Mixed loads: any item that fits may ride along; one destination per trip.
+-- Priority: make room in a full place asked for (0), a place another chore asked
+-- room in (1), food (2), main storage (3), everything else (4), nearest first.
+-- Food goes to its correct place first, wherever it is and whatever kind it is.
+function Q.choose(npc, id, br, seen, now, max, w, reach2, roomFor,
+                 claimFree, costOn, fitsOn, wantRoom, failedStandUntil)
+    failedStandUntil = failedStandUntil or {}
+    local best, bestD, bestPriority, heavy = nil, nil, nil, 0
+    for _, t in ipairs(seen) do
+        -- One item that fits is enough to know this place is worth a trip; a food
+        -- item that fits makes it a food trip.
+        local fits, food = false, false
+        for _, it in ipairs(t.items) do
+            local iw = t.kind == "floor" and it:getUnequippedWeight() or costOn(npc, it)
+            if w + iw <= max * HAUL_FREE and fitsOn(npc, it, t.kind == "floor") then
+                fits = true
+                if instanceof(it, "Food") then
+                    food = true
+                    break
+                end
+            end
+        end
+        if not fits then
+            if claimFree(t.key, id, now) then heavy = heavy + 1 end
+        elseif claimFree(t.key, id, now) then
+            local stand = nil
+            if t.kind == "floor" then
+                local key = keyOfSquare(t.sq)
+                if t.sq:isFree(false) and not (failedStandUntil[key] and now < failedStandUntil[key])
+                        and not (LOS.Steps and LOS.Steps.resting and LOS.Steps.resting(br, t.sq, now)) then
+                    stand = t.sq
+                end
+            end
+            if not stand then stand = Q.standingSquare(npc, t.sq, br, now, failedStandUntil) end
+            if stand then
+                local d = IsoUtils.DistanceToSquared(npc:getX(), npc:getY(), t.sq:getX() + 0.5, t.sq:getY() + 0.5)
+                local priority = 4
+                if roomFor and t.c == roomFor then
+                    priority = 0
+                    d = -1
+                elseif wantRoom[t.c] and now < wantRoom[t.c] and t.dest and t.dest.c ~= t.c then
+                    priority = 1
+                    d = 0
+                elseif sb("EnableTidyPriority") and food then
+                    priority = 2
+                elseif sb("EnableTidyPriority") and t.main then
+                    priority = 3
+                end
+                if priority > 1 and reach2 and d > reach2 then
+                    if Q.debug then LOS.log("TIDY DEBUG npc=%d skips far target %s (d2=%d > reach2=%d)", npc and npc:getID() or -1, tostring(t.key), d, reach2) end
+                    d = nil
+                end
+                if d and (not bestPriority or priority < bestPriority
+                        or (priority == bestPriority and (not bestD or d < bestD))) then
+                    best, bestD, bestPriority = t, d, priority
+                end
+            end
+        end
+    end
+    return best, heavy
+end
+
+-- Take everything that fits out of this container in one go, whatever its
+-- destination, instead of one destination per trip. Returns the new w, hurt.
+function Q.takeMore(npc, id, br, now, place, best, picks, w, hurt, max,
+                    lookOver, costOn, fitsOn, claims, claimFree)
+    for _, t in ipairs(lookOver(now, place)) do
+        if t ~= best and t.kind == "container" and t.c == best.c and claimFree(t.key, id, now) then
+            local took = false
+            for _, it in ipairs(t.items) do
+                local iw = costOn(npc, it)
+                if w + iw <= max * HAUL_FREE and fitsOn(npc, it, false) and (hurt == nil or iw <= hurt) then
+                    table.insert(picks, it)
+                    br.tidyDests[it] = t.dest
+                    w = w + iw
+                    if hurt then hurt = hurt - iw end
+                    took = true
+                end
+            end
+            if took then claims[t.key] = { id = id, untilMs = now + CLAIM_MS } end
+        end
+    end
+    return w, hurt
+end
+
+-- Failure at a spot -------------------------------------------------------------
+
+-- A side that did not work is set aside for 5 minutes, then 10, then 30 on
+-- repeat failures, so the next try picks another side. A mess nobody can get
+-- to is left alone for 10 minutes (longer on repeat), with everything else
+-- planned out of that same piece of furniture left too.
+function Q.onFail(id, job, run, now, claims, unreachedTries, failedStandUntil)
+    claims = claims or {}
+    unreachedTries = unreachedTries or {}
+    failedStandUntil = failedStandUntil or {}
+    if job.stand and sb("EnableFailedSideMemory") then
+        local key = keyOfSquare(job.stand)
+        local n = (failedStandCounts[key] or 0) + 1
+        failedStandCounts[key] = n
+        local skipMs = 300000
+        if n == 2 then skipMs = 600000
+        elseif n >= 3 then skipMs = 1800000 end
+        failedStandUntil[key] = now + skipMs
+        if run.failedWalk then
+            LOS.log("TIDY npc=%d could not reach approach tile %s; will try another side", id, keyOfSquare(job.stand))
+            return
+        end
+        if job.kind == "put" and job.container then
+            LOS.log("TIDY npc=%d couldn't use the %s at %d,%d from that side; will try another side", id,
+                tostring(job.container:getType()), job.object and job.object:getX() or 0, job.object and job.object:getY() or 0)
+            return
+        end
+    end
+    local leaveMs = CLAIM_MS * 5
+    if job.task then
+        local n = (unreachedTries[job.task] or 0) + 1
+        unreachedTries[job.task] = n
+        leaveMs = leaveMs * ((n >= 3 and 12) or (n == 2 and 3) or 1)
+        claims[job.task] = { id = -1, untilMs = now + leaveMs }
+    end
+    LOS.log("TIDY npc=%d couldn't get to the mess: it and everything else planned out of there is left for %d minutes",
+        id, math.floor(leaveMs / 60000))
+end
+
+-- Scanning what goes out of the base --------------------------------------------
+
+-- Is this item in the right place where it is?
+-- A designated main storage is a sorting source: its contents go into marked
+-- category containers, even if the main box also has a mark.
+-- Perishables leave a shelf for a working fridge or freezer with room, even a
+-- shelf marked for that food (LOSQ_Cold picks the cold place).
+local function holdsKind(mark, kind)
+    if not (mark and mark.types and kind) then return false end
+    if mark.types[kind] then return true end
+    local parent = St.PARENT[kind]
+    if parent and mark.types[parent] and not St.markedFor(kind) then return true end
+    return FOOD[kind] == true and (mark.types.dryfood or mark.types.freshfood or mark.types.usefirst) == true
+end
+
+function Q.rightFor(src, kind, it)
+    if kind == "media" then return true end
+    if src.main then return false end
+    local right = holdsKind(src.mark, kind)
+    if right and St.perishable(kind) and not src.cold and not COLD[src.c:getType()] then
+        local _, _, _, what = St.placeFor(kind, src.sq:getX(), src.sq:getY(), it)
+        if what == "cold" then right = false end
+    end
+    return right
+end
+
+-- Food in a fridge or freezer without power goes back to the shelves.
+function Q.deadCold(src, it)
+    return src.cold and not src.house and instanceof(it, "Food") and not src.c:isPowered()
+end
+
+-- Anywhere that keeps food will do, but not another fridge without power.
+function Q.deadColdDest(dc)
+    return not (COLD[dc:getType()] and not dc:isPowered())
+end
+
+-- Picked up off the floor: into the backpack if it fits.
+function Q.stowed(npc, it)
+    if LOS.Scavenge and LOS.Scavenge.stow then LOS.Scavenge.stow(npc, it) end
+end
+
+
+print("[LOSQ] tidy hooks loaded")
+return Q

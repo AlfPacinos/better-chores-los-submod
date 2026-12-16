@@ -1,0 +1,49 @@
+VERSION = 1,
+
+option LOS1993QOLFixes.EnableTidyPriority
+{
+    type = boolean,
+    default = true,
+    page = LOS1993QOLFixes,
+    translation = LOS1993QOLFixes_EnableTidyPriority,
+}
+
+option LOS1993QOLFixes.EnableFailedSideMemory
+{
+    type = boolean,
+    default = true,
+    page = LOS1993QOLFixes,
+    translation = LOS1993QOLFixes_EnableFailedSideMemory,
+}
+
+option LOS1993QOLFixes.EnableWorkday
+{
+    type = boolean,
+    default = true,
+    page = LOS1993QOLFixes,
+    translation = LOS1993QOLFixes_EnableWorkday,
+}
+
+option LOS1993QOLFixes.EnableTapFirst
+{
+    type = boolean,
+    default = true,
+    page = LOS1993QOLFixes,
+    translation = LOS1993QOLFixes_EnableTapFirst,
+}
+
+option LOS1993QOLFixes.EnableColdStorage
+{
+    type = boolean,
+    default = true,
+    page = LOS1993QOLFixes,
+    translation = LOS1993QOLFixes_EnableColdStorage,
+}
+
+option LOS1993QOLFixes.EnableDebug
+{
+    type = boolean,
+    default = false,
+    page = LOS1993QOLFixes,
+    translation = LOS1993QOLFixes_EnableDebug,
+}

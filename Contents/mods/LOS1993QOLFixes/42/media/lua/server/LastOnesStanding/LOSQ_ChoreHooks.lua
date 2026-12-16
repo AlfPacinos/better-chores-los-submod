@@ -329,4 +329,5 @@ Bn.step = function(id, npc, br, ...)
     return burnStep(id, npc, br, ...)
 end
 
+require "LastOnesStanding/LOSQ_ChoreKit"
 return H
