@@ -36,6 +36,29 @@ local St = LOS.Storage
 local COLD = { fridge = true, freezer = true }
 local FOOD = { dryfood = true, freshfood = true, usefirst = true }
 
+-- Returns a freshness ratio (0 = fresh, 1 = rotten) for food, or nil for
+-- non-food or food without expiry data. Used for expiry-first hauling.
+local function expiryOf(it)
+    if not instanceof(it, "Food") then return nil end
+    local age = (it.getAge and it:getAge()) or nil
+    local maxAge = (it.getOffAgeMax and it:getOffAgeMax()) or nil
+    if age and maxAge and maxAge > 0 then return age / maxAge end
+    local fresh = (it.getDaysFresh and it:getDaysFresh()) or nil
+    local rotten = (it.getDaysTotallyRotten and it:getDaysTotallyRotten()) or nil
+    if fresh and rotten and rotten > 0 then
+        return 1 - (fresh / rotten)
+    end
+    return nil
+end
+
+-- True if any item in the list is player-marked as priority.
+local function hasPriority(items)
+    for _, it in ipairs(items or {}) do
+        if it:getModData().LOS_Priority then return true end
+    end
+    return false
+end
+
 -- Same numbers as the matching locals in LOS_Tidy.lua.
 local CLAIM_MS = 120000
 local HAUL_FREE = 1.25
@@ -124,7 +147,7 @@ end
 function Q.choose(npc, id, br, seen, now, max, w, reach2, roomFor,
                  claimFree, costOn, fitsOn, wantRoom, failedStandUntil)
     failedStandUntil = failedStandUntil or {}
-    local best, bestD, bestPriority, heavy = nil, nil, nil, 0
+    local best, bestD, bestPriority, bestExpiry, heavy = nil, nil, nil, nil, 0
     for _, t in ipairs(seen) do
         -- One item that fits is enough to know this place is worth a trip; a food
         -- item that fits makes it a food trip.
@@ -154,10 +177,12 @@ function Q.choose(npc, id, br, seen, now, max, w, reach2, roomFor,
             if stand then
                 local d = IsoUtils.DistanceToSquared(npc:getX(), npc:getY(), t.sq:getX() + 0.5, t.sq:getY() + 0.5)
                 local priority = 4
+                -- Player-marked priority items go before food.
+                local marked = hasPriority(t.items)
                 if roomFor and t.c == roomFor then
                     priority = 0
                     d = -1
-                elseif wantRoom[t.c] and now < wantRoom[t.c] and t.dest and t.dest.c ~= t.c then
+                elseif marked or (wantRoom[t.c] and now < wantRoom[t.c] and t.dest and t.dest.c ~= t.c) then
                     priority = 1
                     d = 0
                 elseif sb("EnableTidyPriority") and food then
@@ -165,15 +190,46 @@ function Q.choose(npc, id, br, seen, now, max, w, reach2, roomFor,
                 elseif sb("EnableTidyPriority") and t.main then
                     priority = 3
                 end
+                -- Track the most urgent expiry among food items in this target.
+                local targetExpiry = nil
+                if priority == 2 then
+                    for _, it in ipairs(t.items) do
+                        local e = expiryOf(it)
+                        if e and (targetExpiry == nil or e > targetExpiry) then
+                            targetExpiry = e
+                        end
+                    end
+                end
                 if priority > 1 and reach2 and d > reach2 then
                     if Q.debug then LOS.log("TIDY DEBUG npc=%d skips far target %s (d2=%d > reach2=%d)", npc and npc:getID() or -1, tostring(t.key), d, reach2) end
                     d = nil
                 end
-                if d and (not bestPriority or priority < bestPriority
-                        or (priority == bestPriority and (not bestD or d < bestD))) then
-                    best, bestD, bestPriority = t, d, priority
+                if d then
+                    local better = false
+                    if not bestPriority or priority < bestPriority then
+                        better = true
+                    elseif priority == bestPriority then
+                        -- Expiry-first: prefer food with soonest expiry.
+                        if priority == 2 and targetExpiry and bestExpiry then
+                            if targetExpiry > bestExpiry then better = true
+                            elseif targetExpiry == bestExpiry and (not bestD or d < bestD) then better = true
+                            end
+                        elseif not bestD or d < bestD then
+                            better = true
+                        end
+                    end
+                    if better then
+                        best, bestD, bestPriority, bestExpiry = t, d, priority, targetExpiry
+                    end
                 end
             end
+        end
+    if Q.debug then
+        if best then
+            LOS.log("TIDY DEBUG choose npc=%d picked %s priority=%d d2=%s heavy=%d", npc and npc:getID() or -1,
+                tostring(best.key), bestPriority or -1, tostring(bestD), heavy)
+        else
+            LOS.log("TIDY DEBUG choose npc=%d found no target (heavy=%d)", npc and npc:getID() or -1, heavy)
         end
     end
     return best, heavy

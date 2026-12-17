@@ -57,6 +57,7 @@ require "LastOnesStanding/LOS_WoodActions"
 local LOS = LastOnesStanding
 local Td = {}
 LOS.Tidy = Td
+Td.zones = Td.zones or {}
 
 local SCAN_MS = 45000
 
@@ -85,6 +86,12 @@ local NEVER_EMPTIED = { stove = true, microwave = true, barbecue = true, firepla
 
 
 local function neverEmptied(c) return NEVER_EMPTIED[c:getType()] == true or LOS.Storage.cooksIn(c) end
+local function inZone(sq)
+    if not (Td.zones and next(Td.zones)) then return true end
+    local room = sq and (sq.getRoom and sq:getRoom()) or nil
+    local name = room and (room.getName and room:getName()) or nil
+    return name ~= nil and Td.zones[name] == true
+end
 local COLD = { fridge = true, freezer = true }
 local FOOD = { dryfood = true, freshfood = true, usefirst = true }
 
@@ -109,6 +116,7 @@ local scans = {}
 local claims = {}
 local fullUntil = {}
 local unreachedUntil = {}
+local fullWarnUntil = {}
 local modData
 -- Better Chores hook state (LOSQ_TidyHooks.lua)
 local wantRoom = {}
@@ -315,6 +323,9 @@ local function scanBody(now, place)
     local out = {}
     local homeless = {}
     local age = getGameTime():getWorldAgeHours()
+    local inUseSkipped = { floorTotal = 0, floorEquipped = 0, floorInUse = 0, floorCrafting = 0,
+                          containerTotal = 0, containerEquipped = 0, containerInUse = 0, containerCrafting = 0,
+                          types = {} }
 
 
 
@@ -328,10 +339,22 @@ local function scanBody(now, place)
             local wo = wos:get(i)
             local it = wo:getItem()
             local md = it and it:getModData()
-            if it and not wo:isExtendedPlacement() and not NOT_TIDIED[it:getFullType()] and not md.LOS_WallSite
+            if it and inZone(sq) and not wo:isExtendedPlacement() and not NOT_TIDIED[it:getFullType()] then
+                if it:isEquipped() or (md and (md.LOS_InUse or md.LOS_Crafting)) then
+                    inUseSkipped.floorTotal = inUseSkipped.floorTotal + 1
+                    if it:isEquipped() then inUseSkipped.floorEquipped = inUseSkipped.floorEquipped + 1
+                    elseif md and md.LOS_InUse then inUseSkipped.floorInUse = inUseSkipped.floorInUse + 1
+                    elseif md and md.LOS_Crafting then inUseSkipped.floorCrafting = inUseSkipped.floorCrafting + 1
+                    end
+                    local ft = it:getFullType()
+                    inUseSkipped.types[ft] = (inUseSkipped.types[ft] or 0) + 1
+                end
+            end
+            if it and inZone(sq) and not wo:isExtendedPlacement() and not NOT_TIDIED[it:getFullType()] and not md.LOS_WallSite
                     and md.LOS_Placed ~= keyOfSquare(sq) and wo:getOffZ() <= ON_FURNITURE
                     and not (md.LOS_TidyLeft and age < md.LOS_TidyLeft)
-                    and it:getUnequippedWeight() <= TOO_HEAVY and not packedBag(it) then
+                    and it:getUnequippedWeight() <= TOO_HEAVY and not packedBag(it)
+                    and not it:isEquipped() and not md.LOS_InUse and not md.LOS_Crafting then
                 local kind = St.typeOf(it)
                 local dobj, dc, dsq = place.placeFor(place, kind, it, x, y)
                 local e = { key = "floor:" .. keyOfSquare(sq) .. ":" .. i, kind = "floor", sq = sq, wo = wo,
@@ -454,12 +477,35 @@ local function scanBody(now, place)
             table.insert(out, e)
         end
     end
+    -- Tidy zones: when any zone is marked, only messes in marked rooms are tidied.
+    -- (Filter the messes, not the storage destinations: items still need somewhere to go.)
+    if Td.zones and next(Td.zones) then
+        local before = #out
+        local filtered = {}
+        for _, e in ipairs(out) do
+            if inZone(e.sq) then table.insert(filtered, e) end
+        end
+        if LOS.QTidy.debug then LOS.log("TIDY zones active (%d): messes %d -> %d", (function() local n=0 for _ in pairs(Td.zones) do n=n+1 end return n end)(), before, #filtered) end
+        out = filtered
+    end
     for _, src in ipairs(sources) do
         local byDest = {}
         local items = src.c:getItems()
         local anySrc = not src.house and not src.trunk and takesAnything(src.mark)
         for i = 0, items:size() - 1 do
             local it = items:get(i)
+            local itmd = it and it:getModData()
+            -- Skip items the player is using right now.
+            if it and (it:isEquipped() or (itmd and (itmd.LOS_InUse or itmd.LOS_Crafting))) then
+                inUseSkipped.containerTotal = inUseSkipped.containerTotal + 1
+                if it:isEquipped() then inUseSkipped.containerEquipped = inUseSkipped.containerEquipped + 1
+                elseif itmd and itmd.LOS_InUse then inUseSkipped.containerInUse = inUseSkipped.containerInUse + 1
+                elseif itmd and itmd.LOS_Crafting then inUseSkipped.containerCrafting = inUseSkipped.containerCrafting + 1
+                end
+                local ft = it:getFullType()
+                inUseSkipped.types[ft] = (inUseSkipped.types[ft] or 0) + 1
+                -- skip this item
+            else
             local kind = St.typeOf(it)
             local right
             if src.entry then
@@ -500,7 +546,66 @@ local function scanBody(now, place)
                     table.insert(e.items, it)
                 end
             end
+    end
         end
+    end
+    -- Container fullness warnings (metric): notify when a storage type is nearly full.
+    do
+        local now = getTimestampMs()
+        for _, src in ipairs(sources) do
+            local c = src.c
+            if c and c.getCapacity and c.getContentsWeight then
+                local cap = c:getCapacity() or 0
+                local w = c:getContentsWeight() or 0
+                if cap > 0 then
+                    local ratio = w / cap
+                    local k = containerKey(c)
+                    if ratio >= 0.9 and (not fullWarnUntil[k] or now >= fullWarnUntil[k]) then
+                        fullWarnUntil[k] = now + 600000
+                        LOS.log("TIDY FULLNESS warn: %s at %s is %.0f%% full (%.1f/%.1f) - build more storage", tostring(c:getType()), k, ratio * 100, w, cap)
+                        local p = getSpecificPlayer and getSpecificPlayer(0)
+                        if p and p.setHaloNote then p:setHaloNote(string.format("%s nearly full (%.0f%%)", tostring(c:getType()), ratio * 100), 255, 180, 80, 3000) end
+                    end
+                end
+            end
+        end
+    end
+    if LOS.QTidy.debug then
+        local fparts = {}
+        local seenC = {}
+        for _, src in ipairs(sources) do
+            local c = src.c
+            if c and c.getCapacity and c.getContentsWeight and not seenC[c] then
+                seenC[c] = true
+                local cap = c:getCapacity() or 0
+                local w = c:getContentsWeight() or 0
+                if cap > 0 then
+                    fparts[#fparts + 1] = string.format("%s %.0f%%", tostring(c:getType()), w / cap * 100)
+                end
+            end
+        end
+        if #fparts > 0 then
+            LOS.log("TIDY DEBUG fullness containers: %s", table.concat(fparts, ", "))
+        end
+    end
+    if LOS.QTidy.debug then
+        local fc, cc, ic = 0, 0, 0
+        for _, e in ipairs(out) do
+            if e.kind == "floor" then fc = fc + 1 else cc = cc + 1 end
+            ic = ic + #(e.items or {})
+        end
+        local nz = 0
+        for _ in pairs(Td.zones or {}) do nz = nz + 1 end
+        local iuTotal = inUseSkipped.floorTotal + inUseSkipped.containerTotal
+        if iuTotal > 0 then
+            local tparts = {}
+            for ft, n in pairs(inUseSkipped.types) do tparts[#tparts + 1] = ft .. " x" .. n end
+            LOS.log("TIDY DEBUG in-use skipped: floor=%d (equipped=%d inuse=%d crafting=%d) container=%d (equipped=%d inuse=%d crafting=%d) types=%s",
+                inUseSkipped.floorTotal, inUseSkipped.floorEquipped, inUseSkipped.floorInUse, inUseSkipped.floorCrafting,
+                inUseSkipped.containerTotal, inUseSkipped.containerEquipped, inUseSkipped.containerInUse, inUseSkipped.containerCrafting,
+                table.concat(tparts, ", "))
+        end
+        LOS.log("TIDY scan place=%s: %d floor mess(es), %d container mess(es), %d item(s) total, zones=%d, inuse-skipped=%d", tostring(place.key), fc, cc, ic, nz, iuTotal)
     end
     return out
 end
@@ -527,6 +632,13 @@ function Td.left(key)
     local memo = scans[key]
     if not memo or getTimestampMs() - memo.seen > 120000 then return nil end
     return #memo.list
+end
+
+function Td.toggleZone(room, on)
+    if not room then return end
+    if on then Td.zones[room] = true else Td.zones[room] = nil end
+    if modData then modData.zones = Td.zones end
+    LOS.log("TIDY zone %s for room %s", on and "on" or "off", tostring(room))
 end
 
 
@@ -987,6 +1099,7 @@ local function atMess(run, step, npc)
     if #still == 0 then return nil, "nothing left in there to take" end
     ctx.setState(br, role, now, "tidy", string.format("(taking %d thing(s) out to put them where they go)", #still))
     br.tidyTook = job.container
+    br.tidyTookExtras = job.extra
 
     if job.trunk and job.door and job.door:getDoor() and not job.door:getDoor():isOpen() and ISOpenVehicleDoor then
         local open = ISOpenVehicleDoor:new(npc, job.object, job.door)
@@ -999,6 +1112,18 @@ local function atMess(run, step, npc)
 
     if job.trunk then br.tidyAction.atSquare, br.tidyAction.door = job.stand, job.door end
     acts[#acts + 1] = br.tidyAction
+    -- Hauling route: take from nearby containers that share this approach tile.
+    if LOS.QTidy.debug and job.extra and #job.extra > 0 then LOS.log("TIDY npc=%d hauling route: taking from %d extra container(s)", id, #job.extra) end
+    for _, ex in ipairs(job.extra or {}) do
+        if LOS.QTidy.debug then LOS.log("TIDY npc=%d route pickup from container %s: %d item(s)", id, tostring(ex.c:getType()), #ex.items) end
+        for _, it in ipairs(ex.items) do
+            if ex.c:contains(it) then it:getModData().LOS_Tidy = true end
+        end
+        local a = LOSLoot:new(npc, ex.obj, ex.c, ex.items)
+        a.keepTidy = true
+        a.tag = "tidy"
+        acts[#acts + 1] = a
+    end
     return acts
 end
 
@@ -1029,6 +1154,7 @@ function Td.askRoom(c)
 end
 
 function Td.step(id, npc, br, rec, role, cur, now, ctx, place)
+    if LOS.QTidy.debug then LOS.log("TIDY step npc=%d cur=%s job=%s carrying=%d", id, tostring(cur and cur.tag or cur), tostring(br.tidyJob ~= nil), #carriedTidy(npc)) end
     if cur and (cur.tag == "tidy" or cur == br.tidyAction) then return true end
     if cur then return false end
     prune(now)
@@ -1087,8 +1213,11 @@ function Td.step(id, npc, br, rec, role, cur, now, ctx, place)
     end
 
     if br.tidyTook and not run then
+        if LOS.QTidy.debug then LOS.log("TIDY npc=%d: took from %d container(s) total (main + %d extra), unmarking claims", id, 1 + #(br.tidyTookExtras or {}), #(br.tidyTookExtras or {})) end
         unmark(br.tidyTook)
+        for _, ex in ipairs(br.tidyTookExtras or {}) do unmark(ex.c) end
         br.tidyTook = nil
+        br.tidyTookExtras = nil
     end
 
     if not br.tidyJob and #carriedTidy(npc) == 0 then br.tidyDests = {} end
@@ -1244,10 +1373,43 @@ function Td.step(id, npc, br, rec, role, cur, now, ctx, place)
                 -- container in one go, whatever its destination
                 w, hurt = LOS.QTidy.takeMore(npc, id, br, now, place, best, picks, w, hurt, max,
                     lookOver, costOn, fitsOn, claims, claimFree)
+                -- Hauling route: also grab nearby container messes that share this approach tile.
+                local extras = {}
+                for _, t in ipairs(lookOver(now, place)) do
+                    if t ~= best and t.kind == "container" and t.c ~= best.c and claimFree(t.key, id, now) then
+                        local dd = IsoUtils.DistanceTo(best.sq:getX() + 0.5, best.sq:getY() + 0.5,
+                            t.sq:getX() + 0.5, t.sq:getY() + 0.5)
+                        if dd <= 5 then
+                            local tstand = LOS.QTidy.standingSquare(npc, t.sq, br, now, failedStandUntil)
+                            if tstand and stand and keyOfSquare(tstand) == keyOfSquare(stand) then
+                                local extraPicks = {}
+                                local eh = hurt
+                                for _, it in ipairs(t.items) do
+                                    local iw = costOn(npc, it)
+                                    if w + iw <= max * HAUL_FREE and fitsOn(npc, it, false) and (eh == nil or iw <= eh) then
+                                        table.insert(extraPicks, it)
+                                        br.tidyDests[it] = t.dest
+                                        w = w + iw
+                                        if eh then eh = eh - iw end
+                                    end
+                                end
+                                if #extraPicks > 0 then
+                                    claims[t.key] = { id = id, untilMs = now + CLAIM_MS }
+                                    table.insert(extras, { obj = t.obj, c = t.c, items = extraPicks })
+                                    hurt = eh
+                                end
+                            end
+                        end
+                    end
+                end
+                if LOS.QTidy.debug and #extras > 0 then LOS.log("TIDY npc=%d hauling route: %d extra container(s) along this approach", id, #extras) end
+                br.tidyRouteExtras = extras
             end
             job = { kind = best.kind == "floor" and "pickup" or "take", object = best.obj, container = best.c,
                     worldItem = best.wo, worldItems = wos, picks = picks, stand = stand, task = best.key,
-                    into = tostring(best.dest.c:getType()), door = best.door, trunk = best.trunk }
+                    into = tostring(best.dest.c:getType()), door = best.door, trunk = best.trunk,
+                    extra = br.tidyRouteExtras }
+            br.tidyRouteExtras = nil
             if place.owner then br.tidyTrips = (br.tidyTrips or 0) + 1 end
         end
         job.at, job.tries = now, 0
@@ -1300,6 +1462,14 @@ local function initTidyModData()
         unreachedTries = md.unreachedTries
     else
         md.unreachedTries = unreachedTries
+    end
+    if type(md.zones) == "table" then
+        Td.zones = md.zones
+        local nz = 0
+        for _ in pairs(Td.zones) do nz = nz + 1 end
+        LOS.log("TIDY loaded %d persisted tidy zone(s)", nz)
+    else
+        md.zones = Td.zones
     end
 end
 if Events and Events.OnInitGlobalModData then
