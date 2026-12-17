@@ -93,8 +93,13 @@ local NEVER_EMPTIED = { stove = true, microwave = true, barbecue = true, firepla
 
 
 local function neverEmptied(c) return NEVER_EMPTIED[c:getType()] == true or LOS.Storage.cooksIn(c) end
+local function hasZones()
+    if not Td.zones then return false end
+    for _ in pairs(Td.zones) do return true end
+    return false
+end
 local function inZone(sq)
-    if not (Td.zones and next(Td.zones)) then return true end
+    if not hasZones() then return true end
     local room = sq and (sq.getRoom and sq:getRoom()) or nil
     local name = room and (room.getName and room:getName()) or nil
     return name ~= nil and Td.zones[name] == true
@@ -361,7 +366,7 @@ local function scanBody(now, place)
                     and md.LOS_Placed ~= keyOfSquare(sq) and wo:getOffZ() <= ON_FURNITURE
                     and not (md.LOS_TidyLeft and age < md.LOS_TidyLeft)
                     and it:getUnequippedWeight() <= TOO_HEAVY and not packedBag(it)
-                    and not it:isEquipped() and not md.LOS_InUse and not md.LOS_Crafting then
+                    and not it:isEquipped() and not md.LOS_InUse and not md.LOS_Crafting and not md.LOS_Protect then
                 local kind = St.typeOf(it)
                 local dobj, dc, dsq = place.placeFor(place, kind, it, x, y)
                 local e = { key = "floor:" .. keyOfSquare(sq) .. ":" .. i, kind = "floor", sq = sq, wo = wo,
@@ -486,7 +491,7 @@ local function scanBody(now, place)
     end
     -- Tidy zones: when any zone is marked, only messes in marked rooms are tidied.
     -- (Filter the messes, not the storage destinations: items still need somewhere to go.)
-    if Td.zones and next(Td.zones) then
+    if hasZones() then
         local before = #out
         local filtered = {}
         for _, e in ipairs(out) do
@@ -512,6 +517,8 @@ local function scanBody(now, place)
                 local ft = it:getFullType()
                 inUseSkipped.types[ft] = (inUseSkipped.types[ft] or 0) + 1
                 -- skip this item
+            elseif itmd and itmd.LOS_Protect then
+                -- Better Chores: player-protected item, leave it where it is
             else
             local kind = St.typeOf(it)
             local right
@@ -781,6 +788,11 @@ function Td.kitKind(it, all)
     local fc = it:getFluidContainer()
     if fc and not fc:isEmpty() then return LOS.Needs.waterProblem(it) == nil and "water" or "other" end
     if instanceof(it, "Food") then return LOS.Needs.isMeal(it, all) and "food" or "other" end
+    if LOS.QCans and LOS.QCans.info(it) then
+        if LOS.Needs.isMeal(it, all) then return "food" end
+        if LOS.QCans.drink(it, all) then return "water" end
+        return "other"
+    end
     if it:isCanBandage() then return not string.find(it:getType(), "Dirty", 1, true) and "bandages" or "other" end
     return nil
 end

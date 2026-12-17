@@ -74,6 +74,59 @@ local function searchSquare(sq, itemID, seen)
     return nil
 end
 
+local function findItem(player, args, itemID)
+    local item = nil
+
+    -- 1. Sending player's inventory (recursive).
+    if player and player.getInventory then
+        pcall(function() item = player:getInventory():getItemWithID(itemID) end)
+    end
+
+    -- 2. Provided square (and a small radius around it for timing).
+    if not item and args.x ~= nil then
+        local sq = getCell():getGridSquare(args.x, args.y, args.z)
+        if sq then item = searchSquare(sq, itemID, {}) end
+        -- Adjacent squares as a fallback for late sync / movement.
+        if not item and sq then
+            for dx = -1, 1 do
+                for dy = -1, 1 do
+                    if not (dx == 0 and dy == 0) then
+                        local nsq = getCell():getGridSquare(args.x + dx, args.y + dy, args.z)
+                        if nsq then
+                            item = searchSquare(nsq, itemID, {})
+                            if item then break end
+                        end
+                    end
+                end
+                if item then break end
+            end
+        end
+    end
+
+    -- 3. Player's current square.
+    if not item and player and player.getCurrentSquare then
+        local sq = player:getCurrentSquare()
+        if sq then item = searchSquare(sq, itemID, {}) end
+    end
+
+    -- 4. Last resort: scan all online players' inventories (MP timing).
+    if not item then
+        local players = getOnlinePlayers and getOnlinePlayers()
+        if players then
+            for i = 0, players:size() - 1 do
+                local pl = players:get(i)
+                if pl and pl.getInventory then
+                    local found = nil
+                    pcall(function() found = pl:getInventory():getItemWithID(itemID) end)
+                    if found then item = found; break end
+                end
+            end
+        end
+    end
+
+    return item
+end
+
 local function onClientCommand(module, command, player, args)
     if module ~= MODULE then return end
     args = args or {}
@@ -86,71 +139,26 @@ local function onClientCommand(module, command, player, args)
         for _ in pairs(Td.zones or {}) do nz = nz + 1 end
         print("[LOSQ] tidy zone toggled: " .. tostring(room) .. " -> " .. tostring(on) .. " (total zones: " .. nz .. ")")
         sendServerCommand(player, MODULE, "ZoneToggled", { room = room, on = on })
-    elseif command == "TogglePriority" then
+    elseif command == "TogglePriority" or command == "ToggleProtect" then
+        local protect = command == "ToggleProtect"
+        local flag = protect and "LOS_Protect" or "LOS_Priority"
+        local label = protect and "tidy protection" or "tidy priority"
         local itemID = args.itemID
         if not itemID then
-            print("[LOSQ] tidy priority: missing itemID")
+            print("[LOSQ] " .. label .. ": missing itemID")
             return
         end
         local wantOn = args.on == true
-        local item = nil
-
-        -- 1. Sending player's inventory (recursive).
-        if player and player.getInventory then
-            pcall(function() item = player:getInventory():getItemWithID(itemID) end)
-        end
-
-        -- 2. Provided square (and a small radius around it for timing).
-        if not item and args.x ~= nil then
-            local sq = getCell():getGridSquare(args.x, args.y, args.z)
-            if sq then item = searchSquare(sq, itemID, {}) end
-            -- Adjacent squares as a fallback for late sync / movement.
-            if not item and sq then
-                for dx = -1, 1 do
-                    for dy = -1, 1 do
-                        if not (dx == 0 and dy == 0) then
-                            local nsq = getCell():getGridSquare(args.x + dx, args.y + dy, args.z)
-                            if nsq then
-                                item = searchSquare(nsq, itemID, {})
-                                if item then break end
-                            end
-                        end
-                    end
-                    if item then break end
-                end
-            end
-        end
-
-        -- 3. Player's current square.
-        if not item and player and player.getCurrentSquare then
-            local sq = player:getCurrentSquare()
-            if sq then item = searchSquare(sq, itemID, {}) end
-        end
-
-        -- 4. Last resort: scan all online players' inventories (MP timing).
+        local item = findItem(player, args, itemID)
         if not item then
-            local players = getOnlinePlayers and getOnlinePlayers()
-            if players then
-                for i = 0, players:size() - 1 do
-                    local pl = players:get(i)
-                    if pl and pl.getInventory then
-                        local found = nil
-                        pcall(function() found = pl:getInventory():getItemWithID(itemID) end)
-                        if found then item = found; break end
-                    end
-                end
-            end
-        end
-
-        if not item then
-            print("[LOSQ] tidy priority: item " .. tostring(itemID) .. " not found (square=" .. tostring(args.x) .. "," .. tostring(args.y) .. "," .. tostring(args.z) .. ")")
+            print("[LOSQ] " .. label .. ": item " .. tostring(itemID) .. " not found (square=" .. tostring(args.x) .. "," .. tostring(args.y) .. "," .. tostring(args.z) .. ")")
             return
         end
         local m = item:getModData()
-        if wantOn then m.LOS_Priority = true else m.LOS_Priority = nil end
+        if wantOn then m[flag] = true else m[flag] = nil end
         if item.transmitModData then pcall(item.transmitModData, item) end
-        sendServerCommand(player, MODULE, "PriorityToggled", { itemID = itemID, on = wantOn, fullType = item:getFullType() })
-        print("[LOSQ] tidy priority " .. (wantOn and "set" or "removed") .. " on " .. tostring(item:getFullType()))
+        sendServerCommand(player, MODULE, protect and "ProtectToggled" or "PriorityToggled", { itemID = itemID, on = wantOn, fullType = item:getFullType() })
+        print("[LOSQ] " .. label .. " " .. (wantOn and "set" or "removed") .. " on " .. tostring(item:getFullType()))
     elseif command == "BatchTidy" then
         -- Tell all companions to put things away, respecting workday rules.
         local pf = O.playerFaction()

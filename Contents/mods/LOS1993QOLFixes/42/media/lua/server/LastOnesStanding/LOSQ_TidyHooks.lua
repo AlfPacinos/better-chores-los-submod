@@ -19,9 +19,11 @@ require "LastOnesStanding/LOS_Storage"
 require "LastOnesStanding/LOS_Scavenge"
 require "LastOnesStanding/LOS_Steps"
 require "LastOnesStanding/LOS_Tidy"
+require "LastOnesStanding/LOSQ_Cans"
 
 local LOS = LastOnesStanding
 local Q = LOS.QTidy or {}
+local Cans = LOS.QCans
 local function sb(name)
     return not (SandboxVars and SandboxVars.LOS1993QOLFixes and SandboxVars.LOS1993QOLFixes[name] == false)
 end
@@ -156,7 +158,7 @@ function Q.choose(npc, id, br, seen, now, max, w, reach2, roomFor,
             local iw = t.kind == "floor" and it:getUnequippedWeight() or costOn(npc, it)
             if w + iw <= max * HAUL_FREE and fitsOn(npc, it, t.kind == "floor") then
                 fits = true
-                if instanceof(it, "Food") then
+                if instanceof(it, "Food") or (Cans and Cans.info(it)) then
                     food = true
                     break
                 end
