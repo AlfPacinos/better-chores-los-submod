@@ -15,11 +15,6 @@ require "LastOnesStanding/LOS_Storage"
 local LOS = LastOnesStanding
 local St = LOS.Storage
 if not St or St.LOSQ_cold then return end
-local function sb(name) return not (SandboxVars and SandboxVars.LOS1993QOLFixes and SandboxVars.LOS1993QOLFixes[name] == false) end
-if not sb("EnableColdStorage") then
-    print("[LOSQ] cold storage disabled by sandbox option")
-    return
-end
 St.LOSQ_cold = true
 
 local Q = {}

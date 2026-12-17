@@ -55,6 +55,13 @@ require "LastOnesStanding/LOS_Loot"
 require "LastOnesStanding/LOS_WoodActions"
 
 local LOS = LastOnesStanding
+local function localPlayer()
+    if not (getSpecificPlayer and pcall) then return nil end
+    local ok, p = pcall(getSpecificPlayer, 0)
+    if ok then return p end
+    return nil
+end
+
 local Td = {}
 LOS.Tidy = Td
 Td.zones = Td.zones or {}
@@ -146,7 +153,7 @@ if ISDropWorldItemAction then
     local placeComplete = ISDropWorldItemAction.complete
     function ISDropWorldItemAction:complete()
         local r = placeComplete(self)
-        if self.character == getSpecificPlayer(0) and self.item and self.sq then
+        if self.character == localPlayer() and self.item and self.sq then
             self.item:getModData().LOS_Placed = keyOfSquare(self.sq)
         end
         return r
@@ -563,7 +570,7 @@ local function scanBody(now, place)
                     if ratio >= 0.9 and (not fullWarnUntil[k] or now >= fullWarnUntil[k]) then
                         fullWarnUntil[k] = now + 600000
                         LOS.log("TIDY FULLNESS warn: %s at %s is %.0f%% full (%.1f/%.1f) - build more storage", tostring(c:getType()), k, ratio * 100, w, cap)
-                        local p = getSpecificPlayer and getSpecificPlayer(0)
+                        local p = localPlayer()
                         if p and p.setHaloNote then p:setHaloNote(string.format("%s nearly full (%.0f%%)", tostring(c:getType()), ratio * 100), 255, 180, 80, 3000) end
                     end
                 end

@@ -72,7 +72,7 @@ local CORNERS = { { 1, 1 }, { 1, -1 }, { -1, 1 }, { -1, -1 } }
 -- Shared by every survivor: one remembered spot per target keeps them from
 -- searching the same sides again and helps them use the same approach.
 local standCache = {}
-local STAND_MS = 1500
+local STAND_MS = 5000
 -- How many times each approach square has failed; grows the skip time.
 local failedStandCounts = {}
 

@@ -4,8 +4,6 @@
   "Sandbox_LOS1993QOLFixes_EnableTidyPriority_tooltip": "Survivors take food first, then items from main storage, then the rest.",
   "Sandbox_LOS1993QOLFixes_EnableFailedSideMemory": "Remember failed approach sides",
   "Sandbox_LOS1993QOLFixes_EnableFailedSideMemory_tooltip": "A side that cannot be used is skipped for a while so another side is tried.",
-  "Sandbox_LOS1993QOLFixes_EnableWorkday": "Daytime workday for companions",
-  "Sandbox_LOS1993QOLFixes_EnableWorkday_tooltip": "Companions keep working from 08:00 to 19:00 inside the base.",
   "Sandbox_LOS1993QOLFixes_EnableTapFirst": "Drink from a working tap first",
   "Sandbox_LOS1993QOLFixes_EnableTapFirst_tooltip": "A thirsty survivor uses a nearby working tap before bottles or stored drinks.",
   "Sandbox_LOS1993QOLFixes_EnableColdStorage": "Fridge and freezer priority for food",

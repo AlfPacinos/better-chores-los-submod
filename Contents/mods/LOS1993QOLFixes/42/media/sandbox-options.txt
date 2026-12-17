@@ -16,14 +16,6 @@ option LOS1993QOLFixes.EnableFailedSideMemory
     translation = LOS1993QOLFixes_EnableFailedSideMemory,
 }
 
-option LOS1993QOLFixes.EnableWorkday
-{
-    type = boolean,
-    default = true,
-    page = LOS1993QOLFixes,
-    translation = LOS1993QOLFixes_EnableWorkday,
-}
-
 option LOS1993QOLFixes.EnableTapFirst
 {
     type = boolean,

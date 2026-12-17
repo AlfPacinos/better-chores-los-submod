@@ -30,78 +30,126 @@ local function onClientCommand(module, command, player, args)
         sendServerCommand(player, MODULE, "ZoneToggled", { room = room, on = on })
     elseif command == "TogglePriority" then
         local itemID = args.itemID
-        if not itemID then return end
+        if not itemID then
+            print("[LOSQ] tidy priority: missing itemID")
+            return
+        end
         local wantOn = args.on == true
         local item = nil
-        -- Search the sending player's inventory first.
+
+        -- Recursive search through a container and any nested containers (bags).
+        local function searchContainer(c, seen)
+            if not c or not c.getItemById then return nil end
+            seen = seen or {}
+            if seen[c] then return nil end
+            seen[c] = true
+            local found = c:getItemById(itemID)
+            if found then return found end
+            -- Search nested containers.
+            local items = c.getItems and c:getItems()
+            if items then
+                for i = 0, items:size() - 1 do
+                    local it = items:get(i)
+                    if it and instanceof and instanceof(it, "InventoryContainer") then
+                        local inner = it.getItemContainer and it:getItemContainer()
+                        if inner then
+                            found = searchContainer(inner, seen)
+                            if found then return found end
+                        end
+                    end
+                end
+            end
+            return nil
+        end
+
+        -- Search an IsoGridSquare's objects and world items.
+        local function searchSquare(sq, seen)
+            if not sq then return nil end
+            seen = seen or {}
+            -- Objects and their containers.
+            for i = 0, sq:getObjects():size() - 1 do
+                local o = sq:getObjects():get(i)
+                if o then
+                    if o.getContainerCount then
+                        for ci = 0, o:getContainerCount() - 1 do
+                            local c = o:getContainerByIndex(ci)
+                            local found = searchContainer(c, seen)
+                            if found then return found end
+                        end
+                    end
+                    if o.getContainer then
+                        local c = o:getContainer()
+                        local found = searchContainer(c, seen)
+                        if found then return found end
+                    end
+                end
+            end
+            -- World items on the square.
+            for i = 0, sq:getWorldObjects():size() - 1 do
+                local wo = sq:getWorldObjects():get(i)
+                local it = wo and wo.getItem and wo:getItem()
+                if it and it:getID() == itemID then return it end
+                -- Nested containers on the ground.
+                if it and instanceof and instanceof(it, "InventoryContainer") then
+                    local inner = it.getItemContainer and it:getItemContainer()
+                    if inner then
+                        local found = searchContainer(inner, seen)
+                        if found then return found end
+                    end
+                end
+            end
+            return nil
+        end
+
+        -- 1. Sending player's inventory (recursive).
         if player and player.getInventory then
             pcall(function() item = player:getInventory():getItemWithID(itemID) end)
         end
-        -- Search world containers on the provided square.
+
+        -- 2. Provided square (and a small radius around it for timing).
         if not item and args.x ~= nil then
             local sq = getCell():getGridSquare(args.x, args.y, args.z)
-            if sq then
-                for i = 0, sq:getObjects():size() - 1 do
-                    local o = sq:getObjects():get(i)
-                    if o then
-                        if o.getContainerCount then
-                            for ci = 0, o:getContainerCount() - 1 do
-                                local c = o:getContainerByIndex(ci)
-                                if c and c.getItemById then
-                                    local found = c:getItemById(itemID)
-                                    if found then item = found; break end
-                                end
-                            end
-                        end
-                        if not item and o.getContainer then
-                            local c = o:getContainer()
-                            if c and c.getItemById then
-                                local found = c:getItemById(itemID)
-                                if found then item = found end
+            if sq then item = searchSquare(sq, {}) end
+            -- Adjacent squares as a fallback for late sync / movement.
+            if not item and sq then
+                for dx = -1, 1 do
+                    for dy = -1, 1 do
+                        if not (dx == 0 and dy == 0) then
+                            local nsq = getCell():getGridSquare(args.x + dx, args.y + dy, args.z)
+                            if nsq then
+                                item = searchSquare(nsq, {})
+                                if item then break end
                             end
                         end
                     end
                     if item then break end
                 end
-                if not item then
-                    for i = 0, sq:getWorldObjects():size() - 1 do
-                        local wo = sq:getWorldObjects():get(i)
-                        local it = wo and wo.getItem and wo:getItem()
-                        if it and it:getID() == itemID then item = it; break end
-                    end
-                end
             end
         end
-        -- Fallback: search containers on the player's current square.
+
+        -- 3. Player's current square.
         if not item and player and player.getCurrentSquare then
             local sq = player:getCurrentSquare()
-            if sq then
-                for i = 0, sq:getObjects():size() - 1 do
-                    local o = sq:getObjects():get(i)
-                    if o then
-                        if o.getContainerCount then
-                            for ci = 0, o:getContainerCount() - 1 do
-                                local c = o:getContainerByIndex(ci)
-                                if c and c.getItemById then
-                                    local found = c:getItemById(itemID)
-                                    if found then item = found; break end
-                                end
-                            end
-                        end
-                        if not item and o.getContainer then
-                            local c = o:getContainer()
-                            if c and c.getItemById then
-                                local found = c:getItemById(itemID)
-                                if found then item = found end
-                            end
-                        end
+            if sq then item = searchSquare(sq, {}) end
+        end
+
+        -- 4. Last resort: scan all online players' inventories (MP timing).
+        if not item then
+            local players = getOnlinePlayers and getOnlinePlayers()
+            if players then
+                for i = 0, players:size() - 1 do
+                    local pl = players:get(i)
+                    if pl and pl.getInventory then
+                        local found = nil
+                        pcall(function() found = pl:getInventory():getItemWithID(itemID) end)
+                        if found then item = found; break end
                     end
-                    if item then break end
                 end
             end
         end
+
         if not item then
-            print("[LOSQ] tidy priority: item " .. tostring(itemID) .. " not found")
+            print("[LOSQ] tidy priority: item " .. tostring(itemID) .. " not found (square=" .. tostring(args.x) .. "," .. tostring(args.y) .. "," .. tostring(args.z) .. ")")
             return
         end
         local m = item:getModData()

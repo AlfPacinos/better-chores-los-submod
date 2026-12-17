@@ -12,6 +12,7 @@ local function markItem(it)
     if not it then return end
     pcall(function()
         local md = it:getModData()
+        md.LOS_InUse = true
         md.LOS_Crafting = true
         if it.transmitModData then pcall(it.transmitModData, it) end
     end)
@@ -21,6 +22,7 @@ local function unmarkItem(it)
     if not it then return end
     pcall(function()
         local md = it:getModData()
+        md.LOS_InUse = nil
         md.LOS_Crafting = nil
         if it.transmitModData then pcall(it.transmitModData, it) end
     end)
