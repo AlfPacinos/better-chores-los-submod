@@ -224,6 +224,7 @@ function Q.choose(npc, id, br, seen, now, max, w, reach2, roomFor,
                 end
             end
         end
+    end
     if Q.debug then
         if best then
             LOS.log("TIDY DEBUG choose npc=%d picked %s priority=%d d2=%s heavy=%d", npc and npc:getID() or -1,

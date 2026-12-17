@@ -39,81 +39,57 @@ local function unmarkAction(self)
     end
 end
 
--- ISCraftAction: the base item plus the items the recipe will consume.
-if ISCraftAction then
-    local origStart = ISCraftAction.start
-    ISCraftAction.start = function(self)
+local function hookAction(action, collect)
+    if not action then return end
+    local origStart = action.start
+    action.start = function(self)
         if origStart then origStart(self) end
-        local marked = {}
-        if self.item then table.insert(marked, self.item) end
-        if self.containers and self.recipe and RecipeManager and RecipeManager.getAvailableItemsNeeded then
-            local ok, items = pcall(RecipeManager.getAvailableItemsNeeded, self.recipe, self.character, self.containers, self.item, nil)
-            if ok and items then
-                for i = 0, items:size() - 1 do table.insert(marked, items:get(i)) end
-            end
-        end
+        local marked = collect(self) or {}
         self.LOS_CraftMarked = marked
         markList(marked)
     end
-    local origStop = ISCraftAction.stop
-    ISCraftAction.stop = function(self)
+    local origStop = action.stop
+    action.stop = function(self)
         unmarkAction(self)
         if origStop then origStop(self) end
     end
-    local origPerform = ISCraftAction.perform
-    ISCraftAction.perform = function(self)
+    local origPerform = action.perform
+    action.perform = function(self)
         unmarkAction(self)
         if origPerform then origPerform(self) end
     end
 end
+
+-- ISCraftAction: the base item plus the items the recipe will consume.
+hookAction(ISCraftAction, function(self)
+    local marked = {}
+    if self.item then table.insert(marked, self.item) end
+    if self.containers and self.recipe and RecipeManager and RecipeManager.getAvailableItemsNeeded then
+        local ok, items = pcall(RecipeManager.getAvailableItemsNeeded, self.recipe, self.character, self.containers, self.item, nil)
+        if ok and items then
+            for i = 0, items:size() - 1 do table.insert(marked, items:get(i)) end
+        end
+    end
+    return marked
+end)
 
 -- ISHandcraftAction: the input items plus the recipe-at-hand item.
-if ISHandcraftAction then
-    local origStart = ISHandcraftAction.start
-    ISHandcraftAction.start = function(self)
-        if origStart then origStart(self) end
-        local marked = {}
-        if self.items then
-            for i = 0, self.items:size() - 1 do table.insert(marked, self.items:get(i)) end
-        end
-        if self.recipeItem then table.insert(marked, self.recipeItem) end
-        self.LOS_CraftMarked = marked
-        markList(marked)
+hookAction(ISHandcraftAction, function(self)
+    local marked = {}
+    if self.items then
+        for i = 0, self.items:size() - 1 do table.insert(marked, self.items:get(i)) end
     end
-    local origStop = ISHandcraftAction.stop
-    ISHandcraftAction.stop = function(self)
-        unmarkAction(self)
-        if origStop then origStop(self) end
-    end
-    local origPerform = ISHandcraftAction.perform
-    ISHandcraftAction.perform = function(self)
-        unmarkAction(self)
-        if origPerform then origPerform(self) end
-    end
-end
+    if self.recipeItem then table.insert(marked, self.recipeItem) end
+    return marked
+end)
 
 -- ISAddItemInRecipe: the base item and the ingredient being added.
-if ISAddItemInRecipe then
-    local origStart = ISAddItemInRecipe.start
-    ISAddItemInRecipe.start = function(self)
-        if origStart then origStart(self) end
-        local marked = {}
-        if self.baseItem then table.insert(marked, self.baseItem) end
-        if self.usedItem then table.insert(marked, self.usedItem) end
-        self.LOS_CraftMarked = marked
-        markList(marked)
-    end
-    local origStop = ISAddItemInRecipe.stop
-    ISAddItemInRecipe.stop = function(self)
-        unmarkAction(self)
-        if origStop then origStop(self) end
-    end
-    local origPerform = ISAddItemInRecipe.perform
-    ISAddItemInRecipe.perform = function(self)
-        unmarkAction(self)
-        if origPerform then origPerform(self) end
-    end
-end
+hookAction(ISAddItemInRecipe, function(self)
+    local marked = {}
+    if self.baseItem then table.insert(marked, self.baseItem) end
+    if self.usedItem then table.insert(marked, self.usedItem) end
+    return marked
+end)
 
 print("[LOSQ] craft hooks loaded")
 return true

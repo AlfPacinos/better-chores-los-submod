@@ -65,12 +65,12 @@ end
 local inStep = nil
 local carries = N.carries
 N.carries = function(npc, what, ...)
-    if what == "water" and inStep == npc and tapFirst(npc, nil) then return false end
+    if what == "water" and inStep == npc and tapFirst(npc) then return false end
     return carries(npc, what, ...)
 end
 local resupply = St.resupplySource
 St.resupplySource = function(npc, needs, ...)
-    if inStep == npc and needs and needs.water and tapFirst(npc, nil) then return nil end
+    if inStep == npc and needs and needs.water and tapFirst(npc) then return nil end
     return resupply(npc, needs, ...)
 end
 
@@ -89,7 +89,7 @@ end
 local nextJob = N.nextJob
 N.nextJob = function(npc, ...)
     local a, why = nextJob(npc, ...)
-    if a and a.Type == "ISDrinkFluidAction" and tapFirst(npc, nil) then
+    if a and a.Type == "ISDrinkFluidAction" and tapFirst(npc) then
         local now = getTimestampMs()
         if now >= (said[npc] or 0) then
             said[npc] = now + 60000
@@ -122,7 +122,7 @@ if Mi and Mi.step and not T.mindDrinkHooked then
     end
 
     local function hasDrinkAvailable(npc)
-        if T.tapNear(npc, nil) then return true, true end
+        if T.tapNear(npc) then return true, true end
         if carriesDrink(npc) then return true, false end
         local targets = LOS.QTargets
         if targets and targets.count and targets.count("water") > 0.05 then return true, false end
