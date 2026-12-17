@@ -3,7 +3,7 @@
 -- using up a bottle they carry or a drink stored in the base. (The original
 -- already prefers a tap indoors over a well or water outside.) Taps lose their
 -- water when the water is cut off, so the stored drinks are kept for then.
--- Applies to every survivor. Hooks LOS.Water.step and LOS.Needs.nextJob.
+-- Applies to every survivor. Hooks the water chore, drinking, and water requests.
 
 require "LastOnesStanding/LOS_Core"
 require "LastOnesStanding/LOS_Needs"
@@ -15,22 +15,24 @@ local T = LOS.QTapFirst or {}
 if T.hooked then return T end
 T.hooked = true
 LOS.QTapFirst = T
+local function sb(name)
+    return not (SandboxVars and SandboxVars.LOS1993QOLFixes and SandboxVars.LOS1993QOLFixes[name] == false)
+end
+if not sb("EnableTapFirst") then
+    print("[LOSQ] tap-first disabled by sandbox option")
+    return T
+end
 
 local W, N, St = LOS.Water, LOS.Needs, LOS.Storage
 local TAP_REACH = 25     -- tiles
 local TAP_MS = 30000     -- how long "is there a tap near" is remembered
 
 -- The nearest working tap (clean water indoors, like a sink) within radius tiles, or nil.
-function T.nearTap(npc, radius, skip)
-    local nowMs = getTimestampMs()
+function T.nearTap(npc, radius)
     local best, bestD = nil, nil
     LOS.eachNear(math.floor(npc:getX()), math.floor(npc:getY()), math.floor(npc:getZ()), radius, function(sq, d)
         if bestD and d >= bestD then return false end
         if sq:getRoom() == nil then return false end
-        if skip then
-            local u = skip[sq:getX() .. "," .. sq:getY() .. "," .. sq:getZ()]
-            if u and nowMs < u then return false end
-        end
         local objs = sq:getObjects()
         for i = 0, (objs and objs:size() or 0) - 1 do
             local o = objs:get(i)
@@ -46,18 +48,18 @@ end
 
 -- Whether a working tap is within reach of this survivor, remembered for a while.
 local cache = setmetatable({}, { __mode = "k" })
-function T.tapNear(npc, skip)
+function T.tapNear(npc)
     local c = cache[npc]
     local now = getTimestampMs()
     if c and now < c.untilMs then return c.sq ~= nil end
-    local sq = T.nearTap(npc, TAP_REACH, skip)
+    local sq = T.nearTap(npc, TAP_REACH)
     cache[npc] = { sq = sq, untilMs = now + TAP_MS }
     return sq ~= nil
 end
 
-local function tapFirst(npc, skip)
+local function tapFirst(npc)
     if not N.isThirsty(npc) then return false end
-    return T.tapNear(npc, skip)
+    return T.tapNear(npc)
 end
 
 -- While the water chore decides: a survivor near a working tap doesn't count the

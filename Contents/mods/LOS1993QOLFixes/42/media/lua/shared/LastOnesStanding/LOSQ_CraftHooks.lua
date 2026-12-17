@@ -1,6 +1,6 @@
 -- Better Chores - mark items that are in use by a crafting action so the tidy
--- scan leaves them alone. Sets LOS_Crafting on the items for the duration of
--- the action and clears it when the action stops or finishes.
+-- scan leaves them alone. Sets LOS_InUse and LOS_Crafting on the items for the
+-- duration of the action and clears both when the action stops or finishes.
 require "TimedActions/ISCraftAction"
 require "Entity/TimedActions/ISHandcraftAction"
 require "TimedActions/ISAddItemInRecipe"

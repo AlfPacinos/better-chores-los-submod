@@ -1,4 +1,4 @@
--- Better Chores - server-side handler for tidy zone toggles and batch tidy.
+-- Better Chores - server-side handler for tidy zones, tidy priority and batch tidy.
 if not isServer() then return end
 
 require "LastOnesStanding/LOS_Core"
