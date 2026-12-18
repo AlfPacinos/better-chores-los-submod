@@ -77,13 +77,12 @@ end
 
 -- Ready-to-eat meals that keep (non-perishable) go to the cans/dry food
 -- storage instead of taking the perishable "use first and meals" space.
-if type(St.typeOf) == "function" then
-    local originalTypeOf = St.typeOf
+local typeOf = St.typeOf
+if type(typeOf) == "function" then
     St.typeOf = function(item)
-        local t = originalTypeOf(item)
-        if t == "usefirst" and item and instanceof(item, "Food") then
-            local off = (type(item.getOffAgeMax) == "function") and item:getOffAgeMax() or 0
-            if off >= 1000000 then return "dryfood" end
+        local t = typeOf(item)
+        if t == "usefirst" and instanceof(item, "Food") and item:getOffAgeMax() >= 1000000 then
+            return "dryfood"
         end
         return t
     end
