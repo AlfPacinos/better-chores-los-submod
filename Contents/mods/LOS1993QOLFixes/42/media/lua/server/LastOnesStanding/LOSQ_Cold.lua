@@ -75,6 +75,20 @@ function St.placeFor(typeKey, x, y, item, skip)
     return original(typeKey, x, y, item, skip)
 end
 
+-- Ready-to-eat meals that keep (non-perishable) go to the cans/dry food
+-- storage instead of taking the perishable "use first and meals" space.
+if type(St.typeOf) == "function" then
+    local originalTypeOf = St.typeOf
+    St.typeOf = function(item)
+        local t = originalTypeOf(item)
+        if t == "usefirst" and item and instanceof(item, "Food") then
+            local off = (type(item.getOffAgeMax) == "function") and item:getOffAgeMax() or 0
+            if off >= 1000000 then return "dryfood" end
+        end
+        return t
+    end
+end
+
 -- QOL log: say once per item type where perishables are sent
 local said = {}
 function Q.note(item, c)
