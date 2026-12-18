@@ -1,9 +1,12 @@
 -- Better Chores - A Last Ones Standing Submod
 -- Stock targets: how many logs, planks and bottles of water the group wants to
--- keep at the base, and how many litres of non-alcoholic drinks (water in any
--- container included). The wood, planks and fetch-water chores stop once the base
--- holds that many and go back to work when the stock drops below it again.
--- The player sets them in the "Your base" right-click menu.
+-- keep at the base, how many litres of non-alcoholic drinks (water in any
+-- container included), bandages, disinfectant and litres of fuel. The wood,
+-- planks and fetch-water chores stop once the base holds that many and go back
+-- to work when the stock drops below it again. Bandages and disinfectant are
+-- looked for while below their target. While fuel stock is at or below its
+-- target, the upkeep chore does not take fuel from base storage. The player
+-- sets them in the "Your base" right-click menu.
 
 require "LastOnesStanding/LOS_Core"
 require "LastOnesStanding/LOS_Storage"
@@ -22,6 +25,9 @@ T.KINDS = {
     { key = "logs",   label = "Logs",   options = { 10, 20, 40, 80 },  default = 20 },
     { key = "planks", label = "Planks", options = { 20, 40, 80, 160 }, default = 40 },
     { key = "water",  label = "Drinks", unit = "litres", options = { 10, 25, 50, 100 }, default = 0 },
+    { key = "bandages", label = "Bandages", options = { 5, 10, 20, 40 }, default = 0 },
+    { key = "disinfectant", label = "Disinfectant", options = { 2, 5, 10, 20 }, default = 0 },
+    { key = "fuel", label = "Fuel", unit = "litres", options = { 10, 20, 40, 80 }, default = 0 },
 }
 local byKey = {}
 for _, k in ipairs(T.KINDS) do byKey[k.key] = k end
@@ -53,6 +59,17 @@ local TESTS = {
     logs   = function(it) return (it:getFullType() == "Base.Log" and not it:getModData().LOS_WallSite) and 1 or 0 end,
     planks = function(it) return (it:getFullType() == "Base.Plank" and not it:getModData().LOS_WallSite) and 1 or 0 end,
     water  = drinkLitres,
+    bandages = function(it)
+        return (it:isCanBandage() and not string.find(it:getType(), "Dirty", 1, true)) and 1 or 0
+    end,
+    disinfectant = function(it)
+        return (instanceof(it, "DrainableComboItem") and it:getAlcoholPower() > 0) and 1 or 0
+    end,
+    fuel = function(it)
+        local fc = it:getFluidContainer()
+        if not fc or fc:isEmpty() or not (Fluid and Fluid.Petrol) or not fc:isPureFluid(Fluid.Petrol) then return 0 end
+        return fc:getAmount() or 0
+    end,
 }
 
 -- The target for a kind: a number, 0 for no limit.
@@ -104,10 +121,10 @@ if Index then
     for key, test in pairs(TESTS) do Index.addCounter("target:" .. key, test) end
 end
 
--- How many of a kind the group has (litres for drinks). The group's storage and
--- the woodpile around it are counted now, since chores fill them; every other
--- container in the base (not private boxes or stoves) and the floor inside the
--- base come from the shared look, at most REFRESH_MS old.
+-- How many of a kind the group has (litres for drinks and fuel). The group's
+-- storage and the woodpile around it are counted now, since chores fill them;
+-- every other container in the base (not private boxes or stoves) and the floor
+-- inside the base come from the shared look, at most REFRESH_MS old.
 function T.count(key)
     local test = TESTS[key]
     if not test then return 0 end
@@ -176,6 +193,69 @@ function T.line(key)
     local unit = k.unit and (" " .. k.unit) or ""
     if want > 0 then return string.format("%s: %s of %d%s", k.label, amount(k, have), want, unit) end
     return string.format("%s: %s%s (no limit)", k.label, amount(k, have), unit)
+end
+
+-- Bandages and disinfectant: while below the set target, survivors still value
+-- them when they find them; at or above it they are not a priority.
+require "LastOnesStanding/LOS_Supply"
+local Su = LOS.Supply
+if Su and type(Su.want) == "function" and not T.wantHooked then
+    T.wantHooked = true
+    local originalWant = Su.want
+    Su.want = function(item, kind)
+        if kind == "medical" and item then
+            if TESTS.bandages(item) > 0 then
+                local want = T.get("bandages")
+                if want > 0 then return T.count("bandages") < want and 2 or nil end
+            elseif TESTS.disinfectant(item) > 0 then
+                local want = T.get("disinfectant")
+                if want > 0 then return T.count("disinfectant") < want and 2 or nil end
+            end
+        end
+        return originalWant(item, kind)
+    end
+end
+
+-- Fuel: while the stock is at or below the set target, the upkeep chore does
+-- not take fuel from the base's storage. Fuel already carried, borrowed from
+-- someone, siphoned or pumped is still used. A job already under way finishes.
+require "LastOnesStanding/LOS_Base"
+local Ba = LOS.Base
+if Ba and type(Ba.upkeepStep) == "function" and not T.upkeepHooked then
+    T.upkeepHooked = true
+
+    local function isPetrol(it)
+        local fc = it and it:getFluidContainer()
+        return fc ~= nil and not fc:isEmpty() and Fluid and Fluid.Petrol and fc:isPureFluid(Fluid.Petrol)
+    end
+
+    -- True when the original upkeep would pick a can of petrol out of the base.
+    local function takesStoredFuel(npc, br, now)
+        if npc:getInventory():getFirstEvalRecurse(isPetrol) then return false end
+        local list, seen = {}, {}
+        local function add(obj, c, sq)
+            if not (obj and c) or seen[c] then return end
+            seen[c] = true
+            local it = c:getFirstEvalRecurse(isPetrol)
+            if it then list[#list + 1] = { obj = obj, c = c, sq = sq, item = it } end
+        end
+        local o, c, sq = LOS.Storage.target()
+        add(o, c, sq)
+        for _, e in ipairs(LOS.Storage.containers()) do add(e.obj, e.c, e.sq) end
+        if #list == 0 then return false end
+        return (LOS.Steps and LOS.Steps.source and LOS.Steps.source(npc, br, list, now, "the gas")) ~= nil
+    end
+
+    local originalUpkeep = Ba.upkeepStep
+    Ba.upkeepStep = function(id, npc, br, rec, role, cur, now, ctx)
+        local want = T.get("fuel")
+        if want > 0 and not (br and br.upkeep) and not cur and T.count("fuel") <= want
+                and takesStoredFuel(npc, br, now) then
+            if br then br.upkeepIdleUntil = now + 120000 end
+            return false
+        end
+        return originalUpkeep(id, npc, br, rec, role, cur, now, ctx)
+    end
 end
 
 return T
