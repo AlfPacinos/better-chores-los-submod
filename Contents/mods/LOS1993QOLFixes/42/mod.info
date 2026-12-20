@@ -3,5 +3,5 @@ id=LOS1993QOLFixes
 require=\LastOnesStanding1993
 description=Smarter base chores for survivors in Last Ones Standing - The 1993 Survivors: fuller hauls, fridges first, stock targets, a working tap first, and no scavenging or building unless you say so. Requires the original mod and must load after it.
 poster=poster.png
-modversion=3.0
+modversion=5.0
 versionMin=42.21
