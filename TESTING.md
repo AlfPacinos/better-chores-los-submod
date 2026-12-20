@@ -42,3 +42,19 @@ Test on a copy of a save. Check `console.txt` for lines with `[LOSQ]` and "error
 - [ ] The base marks, storage, stock targets, food reserve and chore switches are still there.
 - [ ] Within a day of the old answer, run the same chore with no materials in the base. If you answered "wait until we get some" before death, the new group does not ask again and does not go looking.
 - [ ] If you gave a "go further" permission before death, a companion can still look past 100 tiles within a day, without asking again.
+
+## 5. Water reserve
+
+- [ ] Set "Drinks" target above current stock. Keep empty bottles in storage and a working tap in reach.
+- [ ] A companion runs a water chore and fills the bottles. Stock rises toward the target.
+- [ ] With target at or below current stock, no extra water chore runs.
+
+## 6. Better bed use
+
+- [ ] Hurt or infect a companion (low health). Fill all beds with healthy companions.
+- [ ] On the next bed fill, the hurt companion gets a bed and a healthy one is moved out.
+
+## 7. Morale boosts
+
+- [ ] Clean the base fully (no stains) and keep power and lights on.
+- [ ] Companion morale rises a little each hour. Check console.txt for MORALE bumps.

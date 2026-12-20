@@ -77,13 +77,21 @@ St.resupplySource = function(npc, needs, ...)
 end
 
 local said = {}
+-- After a failed or empty water check the original waits before it tries again
+-- (br.nextWaterCheck). Tap first must not clear that wait, or a survivor that
+-- cannot reach the water starts every source over and over in a few seconds.
 local waterStep = W.step
 W.step = function(id, npc, br, ...)
     local prev = inStep
     inStep = npc
+    local prevWait = br and br.nextWaterCheck or nil
     local ok, r = pcall(waterStep, id, npc, br, ...)
     inStep = prev
     if not ok then error(r, 0) end
+    if br and not br.waterJob then
+        local wait = br.nextWaterCheck or 0
+        if wait > getTimestampMs() and wait > (prevWait or 0) + 1000 then br.waterWaitUntil = wait end
+    end
     return r
 end
 
@@ -137,7 +145,7 @@ if Mi and Mi.step and not T.mindDrinkHooked then
         end
         local available, tapAvailable = hasDrinkAvailable(npc)
         if not available then return mindStep(id, npc, br, rec, role, cur, now, ...) end
-        if tapAvailable and N.isThirsty(npc) then
+        if tapAvailable and N.isThirsty(npc) and now >= (br.waterWaitUntil or 0) then
             br.waterAsked = now
             br.nextWaterCheck = 0
         end

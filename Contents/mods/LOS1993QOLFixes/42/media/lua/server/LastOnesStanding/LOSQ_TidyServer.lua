@@ -1,11 +1,11 @@
--- Better Chores - server-side handler for tidy zones, tidy priority and batch tidy.
-if not isServer() then return end
-
+-- Better Chores - server-side handler for tidy zones, room names, room tidy priority,
+-- tidy priority items and batch tidy.
 require "LastOnesStanding/LOS_Core"
 require "LastOnesStanding/LOS_Tidy"
 require "LastOnesStanding/LOS_Orders"
 
 local LOS = LastOnesStanding
+local QRooms = LOS.QRooms
 local Td = LOS.Tidy
 local O = LOS.Orders
 local MODULE = "LOSQ_Tidy"
@@ -127,18 +127,48 @@ local function findItem(player, args, itemID)
     return item
 end
 
+local function sendRoomsData(player)
+    local data = Td.roomData()
+    sendServerCommand(MODULE, "RoomsData", data)
+    if player then sendServerCommand(player, MODULE, "RoomsData", data) end
+end
+
 local function onClientCommand(module, command, player, args)
     if module ~= MODULE then return end
     args = args or {}
-    if command == "ToggleZone" then
+    if command == "RequestRooms" then
+        if player then sendServerCommand(player, MODULE, "RoomsData", Td.roomData()) end
+    elseif command == "RenameRoom" then
+        local key = args.key
+        if type(key) ~= "string" or key == "" then return end
+        local name = tostring(args.name or "")
+        name = string.match(name, "^%s*(.-)%s*$") or ""
+        if #name > 32 then name = string.sub(name, 1, 32) end
+        Td.setRoomName(key, name)
+        print("[LOSQ] room renamed: " .. key .. " -> '" .. name .. "'")
+        sendRoomsData(player)
+    elseif command == "SetRoomPriority" then
+        local key = args.key
+        if type(key) ~= "string" or key == "" then return end
+        local raw = args.level
+        local level = QRooms.normalizeLevel(raw)
+        if raw ~= nil and raw ~= false and raw ~= "" and not level then return end
+        Td.setRoomPriority(key, level)
+        local label = args.label and tostring(args.label) or tostring(key)
+        local text = level and QRooms.levelText(level) or "None"
+        print("[LOSQ] room tidy priority: " .. label .. " (" .. key .. ") -> " .. tostring(level or "none"))
+        sendRoomsData(player)
+        if player then sendServerCommand(player, MODULE, "RoomPrioritySet", { name = label, text = text }) end
+    elseif command == "ToggleZone" then
         local room = args.room
         if not room then return end
         local on = not (Td.zones and Td.zones[room])
         Td.toggleZone(room, on)
         local nz = 0
         for _ in pairs(Td.zones or {}) do nz = nz + 1 end
-        print("[LOSQ] tidy zone toggled: " .. tostring(room) .. " -> " .. tostring(on) .. " (total zones: " .. nz .. ")")
-        sendServerCommand(player, MODULE, "ZoneToggled", { room = room, on = on })
+        local label = Td.roomName(room, args.name) or tostring(room)
+        print("[LOSQ] tidy zone toggled: " .. label .. " (" .. tostring(room) .. ") -> " .. tostring(on) .. " (total zones: " .. nz .. ")")
+        if player then sendServerCommand(player, MODULE, "ZoneToggled", { room = room, label = label, on = on }) end
     elseif command == "TogglePriority" or command == "ToggleProtect" then
         local protect = command == "ToggleProtect"
         local flag = protect and "LOS_Protect" or "LOS_Priority"

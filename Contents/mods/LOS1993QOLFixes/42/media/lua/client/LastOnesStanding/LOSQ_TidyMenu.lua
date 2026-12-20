@@ -1,8 +1,10 @@
 -- Better Chores - context menus for tidy priority items and tidy zones.
 require "LastOnesStanding/LOS_Core"
 require "LastOnesStanding/LOS_Talk"
+require "LastOnesStanding/LOSQ_Rooms"
 
 local LOS = LastOnesStanding
+local QRooms = LOS.QRooms
 
 local function itemArgs(item, wantOn)
     local c = item:getContainer()
@@ -32,13 +34,13 @@ local function onInventoryMenu(playerNum, context, items)
         context:addOption(label, it, function(item)
             local wantOn = not (item:getModData().LOS_Priority == true)
             print("[LOSQ] requesting tidy priority " .. (wantOn and "set" or "removed") .. " on " .. tostring(item:getFullType()))
-            sendServerCommand("LOSQ_Tidy", "TogglePriority", itemArgs(item, wantOn))
+            sendClientCommand("LOSQ_Tidy", "TogglePriority", itemArgs(item, wantOn))
         end)
         local protected = md.LOS_Protect == true
         context:addOption(protected and "Remove tidy protection" or "Protect from tidy", it, function(item)
             local wantOn = not (item:getModData().LOS_Protect == true)
             print("[LOSQ] requesting tidy protection " .. (wantOn and "set" or "removed") .. " on " .. tostring(item:getFullType()))
-            sendServerCommand("LOSQ_Tidy", "ToggleProtect", itemArgs(item, wantOn))
+            sendClientCommand("LOSQ_Tidy", "ToggleProtect", itemArgs(item, wantOn))
         end)
     end
 end
@@ -56,18 +58,25 @@ local function roomOf(worldObjects)
     end
     if not sq then return nil end
     local room = sq.getRoom and sq:getRoom()
-    return room and room.getName and room:getName() or nil
+    if not room then return nil end
+    local raw = room.getName and room:getName() or nil
+    local key = QRooms.roomKeyOfSquare(sq)
+    return raw, key
 end
 
 local function onWorldMenu(playerNum, context, worldObjects, test)
     if test then return end
     local player = getSpecificPlayer(playerNum)
     if not player or player:isDead() then return end
-    local room = roomOf(worldObjects)
-    if room then
-        context:addOption("Toggle tidy zone for this room (" .. tostring(room) .. ")", nil, function()
-            print("[LOSQ] requesting tidy zone toggle for room " .. tostring(room))
-            sendServerCommand("LOSQ_Tidy", "ToggleZone", { room = room })
+    if (QRooms.version or 0) == 0 then
+        sendClientCommand("LOSQ_Tidy", "RequestRooms", {})
+    end
+    local raw, key = roomOf(worldObjects)
+    if raw or key then
+        local label = QRooms.displayName(key, raw) or tostring(raw or key)
+        context:addOption("Toggle tidy zone for this room (" .. tostring(label) .. ")", nil, function()
+            print("[LOSQ] requesting tidy zone toggle for room " .. tostring(label))
+            sendClientCommand("LOSQ_Tidy", "ToggleZone", { room = key or raw, name = raw })
         end)
     end
     -- Batch tidy: tell all companions to put things away at once.
@@ -76,7 +85,7 @@ local function onWorldMenu(playerNum, context, worldObjects, test)
     if #members > 0 then
         context:addOption("Tell everyone to put things away", nil, function()
             print("[LOSQ] requesting batch tidy for " .. #members .. " companions")
-            sendServerCommand("LOSQ_Tidy", "BatchTidy", {})
+            sendClientCommand("LOSQ_Tidy", "BatchTidy", {})
         end)
     end
 end
@@ -85,18 +94,25 @@ Events.OnFillWorldObjectContextMenu.Add(LOS.handler("TidyMenu.onWorldMenu", onWo
 local function onServerCommand(module, command, args)
     if module ~= "LOSQ_Tidy" then return end
     args = args or {}
-    if command == "ZoneToggled" then
+    if command == "RoomsData" then
+        QRooms.apply(args)
+    elseif command == "RoomPrioritySet" then
         local p = getSpecificPlayer(0)
         if p and p.setHaloNote then
-            p:setHaloNote("Tidy zone " .. (args.on and "enabled" or "disabled") .. " for " .. tostring(args.room), 200, 220, 180, 2500)
+            p:setHaloNote("Room priority " .. tostring(args.text or "None") .. " for " .. tostring(args.name or ""), 255, 210, 120, 2)
+        end
+    elseif command == "ZoneToggled" then
+        local p = getSpecificPlayer(0)
+        if p and p.setHaloNote then
+            p:setHaloNote("Tidy zone " .. (args.on and "enabled" or "disabled") .. " for " .. tostring(args.label or args.room), 200, 220, 180, 2.5)
         end
     elseif command == "PriorityToggled" then
         local p = getSpecificPlayer(0)
         if p and p.setHaloNote then
             if args.on then
-                p:setHaloNote("Marked as tidy priority.", 255, 210, 120, 2000)
+                p:setHaloNote("Marked as tidy priority.", 255, 210, 120, 2)
             else
-                p:setHaloNote("Tidy priority removed.", 200, 200, 200, 2000)
+                p:setHaloNote("Tidy priority removed.", 200, 200, 200, 2)
             end
         end
         print("[LOSQ] tidy priority " .. (args.on and "set" or "removed") .. " on " .. tostring(args.fullType))
@@ -104,16 +120,16 @@ local function onServerCommand(module, command, args)
         local p = getSpecificPlayer(0)
         if p and p.setHaloNote then
             if args.on then
-                p:setHaloNote("Protected from tidy.", 200, 220, 255, 2000)
+                p:setHaloNote("Protected from tidy.", 200, 220, 255, 2)
             else
-                p:setHaloNote("Tidy protection removed.", 200, 200, 200, 2000)
+                p:setHaloNote("Tidy protection removed.", 200, 200, 200, 2)
             end
         end
         print("[LOSQ] tidy protection " .. (args.on and "set" or "removed") .. " on " .. tostring(args.fullType))
     elseif command == "BatchTidyDone" then
         local p = getSpecificPlayer(0)
         if p and p.setHaloNote then
-            p:setHaloNote(string.format("Tidy: %d of %d companions set to put things away", args.count or 0, args.total or 0), 200, 220, 180, 2500)
+            p:setHaloNote(string.format("Tidy: %d of %d companions set to put things away", args.count or 0, args.total or 0), 200, 220, 180, 2.5)
         end
     end
 end
@@ -130,7 +146,7 @@ if LOS.Talk and LOS.Talk.addOptions then
             if #members > 1 then
                 m:addOption("Tell everyone to put things away", nil, function()
                     print("[LOSQ] radial batch tidy requested")
-                    sendServerCommand("LOSQ_Tidy", "BatchTidy", {})
+                    sendClientCommand("LOSQ_Tidy", "BatchTidy", {})
                 end)
             end
         end

@@ -144,8 +144,11 @@ end
 
 -- Mixed loads: any item that fits may ride along; one destination per trip.
 -- Priority: make room in a full place asked for (0), a place another chore asked
--- room in (1), food (2), main storage (3), everything else (4), nearest first.
+-- room in (1), food (2), priority rooms from critical (3) to low (6), main storage (7),
+-- everything else (8), nearest first.
 -- Food goes to its correct place first, wherever it is and whatever kind it is.
+-- Room priority applies to picking from the room and (see Td.priorityPlaceFor)
+-- to delivering to it; food delivery is the only thing that overrides it.
 function Q.choose(npc, id, br, seen, now, max, w, reach2, roomFor,
                  claimFree, costOn, fitsOn, wantRoom, failedStandUntil)
     failedStandUntil = failedStandUntil or {}
@@ -178,19 +181,22 @@ function Q.choose(npc, id, br, seen, now, max, w, reach2, roomFor,
             if not stand then stand = Q.standingSquare(npc, t.sq, br, now, failedStandUntil) end
             if stand then
                 local d = IsoUtils.DistanceToSquared(npc:getX(), npc:getY(), t.sq:getX() + 0.5, t.sq:getY() + 0.5)
-                local priority = 4
-                -- Player-marked priority items go before food.
-                local marked = hasPriority(t.items)
+                local priority = 8
+                local Td = LOS.Tidy
+                local roomRank = Td and Td.roomPriorityRankOfSquare(t.sq) or 0
                 if roomFor and t.c == roomFor then
                     priority = 0
                     d = -1
-                elseif marked or (wantRoom[t.c] and now < wantRoom[t.c] and t.dest and t.dest.c ~= t.c) then
+                -- Player-marked priority items go before food.
+                elseif hasPriority(t.items) or (wantRoom[t.c] and now < wantRoom[t.c] and t.dest and t.dest.c ~= t.c) then
                     priority = 1
                     d = 0
                 elseif sb("EnableTidyPriority") and food then
                     priority = 2
+                elseif roomRank > 0 then
+                    priority = 7 - roomRank
                 elseif sb("EnableTidyPriority") and t.main then
-                    priority = 3
+                    priority = 7
                 end
                 -- Track the most urgent expiry among food items in this target.
                 local targetExpiry = nil
@@ -271,6 +277,18 @@ function Q.onFail(id, job, run, now, claims, unreachedTries, failedStandUntil)
     claims = claims or {}
     unreachedTries = unreachedTries or {}
     failedStandUntil = failedStandUntil or {}
+    -- A failed walk (nowhere to go from where it stands) must not let the tidier
+    -- start the next trip at once: each try fails in the same second and leaves
+    -- more of the base marked for 10 minutes. Wait a little, longer on repeats.
+    if run.failedWalk then
+        local br = run.br or (LOS.Brain and LOS.Brain.state and LOS.Brain.state[id])
+        if br then
+            local n = (br.tidyFailAt and now - br.tidyFailAt < 120000) and (br.tidyFails or 1) + 1 or 1
+            br.tidyFails, br.tidyFailAt = n, now
+            local wait = n == 1 and 15000 or (n == 2 and 30000 or 60000)
+            br.tidyIdleUntil = math.max(br.tidyIdleUntil or 0, now + wait)
+        end
+    end
     if job.stand and sb("EnableFailedSideMemory") then
         local key = keyOfSquare(job.stand)
         local n = (failedStandCounts[key] or 0) + 1

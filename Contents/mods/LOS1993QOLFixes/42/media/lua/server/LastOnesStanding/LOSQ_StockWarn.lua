@@ -34,7 +34,7 @@ local function warn(p, kind, text, col)
     if now < (lastAt[kind] or 0) then return end
     lastAt[kind] = now + WARN_MS
     LOS.log("QOL STOCK %s", text)
-    if p and not p:isDead() and p.setHaloNote then p:setHaloNote(text, col[1], col[2], col[3], 4000) end
+    if p and not p:isDead() and p.setHaloNote then p:setHaloNote(text, col[1], col[2], col[3], 4) end
 end
 
 local function check(s)

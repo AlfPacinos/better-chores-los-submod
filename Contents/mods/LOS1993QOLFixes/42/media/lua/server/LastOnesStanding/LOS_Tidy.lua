@@ -53,8 +53,10 @@ require "LastOnesStanding/LOS_Storage"
 require "LastOnesStanding/LOS_Scavenge"
 require "LastOnesStanding/LOS_Loot"
 require "LastOnesStanding/LOS_WoodActions"
+require "LastOnesStanding/LOSQ_Rooms"
 
 local LOS = LastOnesStanding
+local QRooms = LOS.QRooms
 local function localPlayer()
     if not (getSpecificPlayer and pcall) then return nil end
     local ok, p = pcall(getSpecificPlayer, 0)
@@ -65,6 +67,8 @@ end
 local Td = {}
 LOS.Tidy = Td
 Td.zones = Td.zones or {}
+Td.roomNames = Td.roomNames or {}
+Td.priorityRooms = Td.priorityRooms or {}
 
 local SCAN_MS = 45000
 
@@ -102,7 +106,9 @@ local function inZone(sq)
     if not hasZones() then return true end
     local room = sq and (sq.getRoom and sq:getRoom()) or nil
     local name = room and (room.getName and room:getName()) or nil
-    return name ~= nil and Td.zones[name] == true
+    if name ~= nil and Td.zones[name] == true then return true end
+    local key = QRooms.roomKeyOfSquare(sq)
+    return key ~= nil and Td.zones[key] == true
 end
 local COLD = { fridge = true, freezer = true }
 local FOOD = { dryfood = true, freshfood = true, usefirst = true }
@@ -130,6 +136,50 @@ local fullUntil = {}
 local unreachedUntil = {}
 local fullWarnUntil = {}
 local modData
+
+-- Room names and room tidy priority ------------------------------------------
+
+function Td.roomName(key, raw)
+    local custom = key and Td.roomNames[key]
+    if type(custom) == "string" and custom ~= "" then return custom end
+    return QRooms.baseLabel(raw) or (raw and tostring(raw) ~= "" and tostring(raw) or nil)
+end
+
+function Td.roomPriorityRank(key)
+    if key == nil then return 0 end
+    local level = QRooms.normalizeLevel(Td.priorityRooms[key])
+    return level and QRooms.LEVEL_RANK[level] or 0
+end
+
+function Td.roomPriorityRankOfSquare(sq)
+    return Td.roomPriorityRank(QRooms.roomKeyOfSquare(sq))
+end
+
+function Td.roomData()
+    local names = {}
+    for k, v in pairs(Td.roomNames or {}) do
+        if type(v) == "string" and v ~= "" then names[k] = v end
+    end
+    return { names = names, priority = QRooms.cleanPriority(Td.priorityRooms) }
+end
+
+function Td.setRoomName(key, name)
+    if not key then return end
+    name = name and tostring(name) or ""
+    if name == "" then Td.roomNames[key] = nil else Td.roomNames[key] = name end
+    if modData then modData.roomNames = Td.roomNames end
+    LOS.log("TIDY room name %s -> '%s'", tostring(key), name)
+end
+
+function Td.setRoomPriority(key, level)
+    if not key then return end
+    level = QRooms.normalizeLevel(level)
+    if level then Td.priorityRooms[key] = level else Td.priorityRooms[key] = nil end
+    if modData then modData.priorityRooms = Td.priorityRooms end
+    Td._priorityBoxes = nil
+    LOS.log("TIDY room priority %s for room %s", tostring(level or "none"), tostring(key))
+end
+
 -- Better Chores hook state (LOSQ_TidyHooks.lua)
 local wantRoom = {}
 local unreachedTries = {}
@@ -211,14 +261,99 @@ end
 
 
 
-local function basePlaceFor(place, kind, item, x, y, reachedOrNot)
+local function isFoodForRoom(kind, item)
+    if kind and FOOD[kind] then return true end
+    if item and instanceof and instanceof(item, "Food") then return true end
+    if item and LOS.QCans and LOS.QCans.info then
+        local ok, info = pcall(LOS.QCans.info, item)
+        if ok and info then return true end
+    end
+    return false
+end
+
+local function anyKeys(t)
+    if type(t) ~= "table" then return false end
+    for _ in pairs(t) do return true end
+    return false
+end
+
+-- Containers in rooms marked with tidy priority. Cached for a few seconds.
+local function priorityBoxes(now)
+    if Td._priorityBoxes and now < (Td._priorityBoxesAt or 0) then return Td._priorityBoxes end
+    local list = {}
+    local St = LOS.Storage
+    local b = St.base()
+    if b and anyKeys(Td.priorityRooms) then
+        LOS.eachSquare(b.parts, function(sq, sx, sy)
+            local key = QRooms.roomKeyOfSquare(sq)
+            if key and Td.priorityRooms[key] then
+                local objs = sq:getObjects()
+                for i = 0, (objs and objs:size() or 0) - 1 do
+                    local o = objs:get(i)
+                    local n = (o.getContainerCount and o:getContainerCount()) or 0
+                    for ci = 0, n - 1 do
+                        local c = o:getContainerByIndex(ci)
+                        if c and not St.cooksIn(c) and not COLD[c:getType()] then
+                            local mark = St.markOf(o, ci)
+                            if not (mark and mark.private) then
+                                list[#list + 1] = { obj = o, c = c, sq = sq, index = ci, x = sx, y = sy,
+                                                     level = Td.roomPriorityRank(key) }
+                            end
+                        end
+                    end
+                end
+            end
+            return false
+        end)
+    end
+    Td._priorityBoxes, Td._priorityBoxesAt = list, now + 5000
+    return list
+end
+
+-- A place in a priority room for a non-food item. Food never uses this: it
+-- always goes to its proper container.
+function Td.priorityPlaceFor(kind, item, x, y, skip, notC)
+    if not kind or isFoodForRoom(kind, item) or not anyKeys(Td.priorityRooms) then return nil end
+    local St = LOS.Storage
+    local list = priorityBoxes(getTimestampMs())
+    local best, bestLevel, bestRank, bestD = nil, nil, nil, nil
+    for _, e in ipairs(list) do
+        if e.c ~= notC and not (skip and skip(e.c)) then
+            local mark = St.markOf(e.obj, e.index)
+            local rank
+            if mark and mark.types and mark.types[kind] then
+                rank = 1
+            elseif mark and mark.types and St.PARENT[kind] and mark.types[St.PARENT[kind]] then
+                rank = 2
+            elseif mark and mark.types and mark.types.anything then
+                rank = 3
+            end
+            if rank then
+                local dx, dy = e.x - (x or 0), e.y - (y or 0)
+                local d = dx * dx + dy * dy
+                if not best or e.level > bestLevel
+                        or (e.level == bestLevel and (rank < bestRank or (rank == bestRank and d < bestD))) then
+                    best, bestLevel, bestRank, bestD = e, e.level, rank, d
+                end
+            end
+        end
+    end
+    if not best then return nil end
+    return best.obj, best.c, best.sq
+end
+
+local function basePlaceFor(place, kind, item, x, y, reachedOrNot, notC)
     local St = LOS.Storage
 
     local now = getTimestampMs()
-    local obj, c, sq, what = St.placeFor(kind or "misc", x, y, item, function(pc)
+    local function skipC(pc)
         if reachedOrNot then return isFull(pc, now) end
         return not usable(pc, now)
-    end)
+    end
+    -- Priority rooms get non-food items first; food goes to its proper container.
+    local pobj, pc, psq = Td.priorityPlaceFor(kind, item, x, y, skipC, notC)
+    if pobj then return pobj, pc, psq, true end
+    local obj, c, sq, what = St.placeFor(kind or "misc", x, y, item, skipC)
     if obj then return obj, c, sq, holdsKind(markOf(obj), kind) or what == "cold" end
     if kind then
         obj, c, sq = St.target()
@@ -540,7 +675,7 @@ local function scanBody(now, place)
 
             local stray = kind == nil and not src.house and not anySrc and src.mark ~= nil and not place.list
             if ((kind and not right) or stray) and not NOT_TIDIED[it:getFullType()] and not (src.cold and not deadCold and instanceof(it, "Food")) then
-                local dobj, dc, dsq, marked = place.placeFor(place, kind, it, src.sq:getX(), src.sq:getY())
+                local dobj, dc, dsq, marked = place.placeFor(place, kind, it, src.sq:getX(), src.sq:getY(), src.c)
                 local ok = marked or (not src.house and not anySrc and dobj ~= nil and takesAnything(markOf(dobj)))
                 if deadCold and dobj then ok = LOS.QTidy.deadColdDest(dc) end
 
@@ -566,6 +701,7 @@ local function scanBody(now, place)
     -- Container fullness warnings (metric): notify when a storage type is nearly full.
     do
         local now = getTimestampMs()
+        local warned = 0
         for _, src in ipairs(sources) do
             local c = src.c
             if c and c.getCapacity and c.getContentsWeight then
@@ -576,12 +712,15 @@ local function scanBody(now, place)
                     local k = containerKey(c)
                     if ratio >= 0.9 and (not fullWarnUntil[k] or now >= fullWarnUntil[k]) then
                         fullWarnUntil[k] = now + 600000
+                        warned = warned + 1
                         LOS.log("TIDY FULLNESS warn: %s at %s is %.0f%% full (%.1f/%.1f) - build more storage", tostring(c:getType()), k, ratio * 100, w, cap)
-                        local p = localPlayer()
-                        if p and p.setHaloNote then p:setHaloNote(string.format("%s nearly full (%.0f%%)", tostring(c:getType()), ratio * 100), 255, 180, 80, 3000) end
                     end
                 end
             end
+        end
+        if warned > 0 then
+            local p = localPlayer()
+            if p and p.setHaloNote then p:setHaloNote(string.format("%d storage container(s) nearly full", warned), 255, 180, 80, 3) end
         end
     end
     if LOS.QTidy.debug then
@@ -1490,6 +1629,11 @@ local function initTidyModData()
     else
         md.zones = Td.zones
     end
+    if type(md.roomNames) == "table" then Td.roomNames = md.roomNames end
+    md.roomNames = Td.roomNames
+    -- Older saves stored only "on" (true); cleanPriority keeps it as medium priority.
+    if type(md.priorityRooms) == "table" then Td.priorityRooms = QRooms.cleanPriority(md.priorityRooms) end
+    md.priorityRooms = Td.priorityRooms
 end
 if Events and Events.OnInitGlobalModData then
     Events.OnInitGlobalModData.Add(function() pcall(initTidyModData) end)
