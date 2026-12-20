@@ -145,8 +145,9 @@ if Mi and Mi.step and not T.mindDrinkHooked then
         end
         local available, tapAvailable = hasDrinkAvailable(npc)
         if not available then return mindStep(id, npc, br, rec, role, cur, now, ...) end
+        -- only make the next water check come now; br.waterAsked would make it a
+        -- player's request, ranked above treating wounds or talking with the player
         if tapAvailable and N.isThirsty(npc) and now >= (br.waterWaitUntil or 0) then
-            br.waterAsked = now
             br.nextWaterCheck = 0
         end
         local trade = LOS.Trade

@@ -9,5 +9,11 @@
   "Sandbox_LOS1993QOLFixes_EnableColdStorage": "Fridge and freezer priority for food",
   "Sandbox_LOS1993QOLFixes_EnableColdStorage_tooltip": "Perishable food goes to a working fridge or freezer before shelves.",
   "Sandbox_LOS1993QOLFixes_EnableDebug": "Debug logging",
-  "Sandbox_LOS1993QOLFixes_EnableDebug_tooltip": "Writes extra tidy diagnostic lines to the game log."
+  "Sandbox_LOS1993QOLFixes_EnableDebug_tooltip": "Writes extra tidy diagnostic lines to the game log.",
+  "Sandbox_LOS1993QOLFixes_EnableBetterBeds": "Beds for the hurt and sick first",
+  "Sandbox_LOS1993QOLFixes_EnableBetterBeds_tooltip": "An injured or sick survivor gets a bed before a healthy one.",
+  "Sandbox_LOS1993QOLFixes_EnableMoraleBoosts": "Morale from a clean, powered base",
+  "Sandbox_LOS1993QOLFixes_EnableMoraleBoosts_tooltip": "Companions gain a little morale each hour the base is clean or has power.",
+  "Sandbox_LOS1993QOLFixes_EnableWaterReserve": "Keep a water reserve",
+  "Sandbox_LOS1993QOLFixes_EnableWaterReserve_tooltip": "Survivors fill spare bottles when stored water is below its target."
 }

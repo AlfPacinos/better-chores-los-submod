@@ -76,7 +76,30 @@ local CORNERS = { { 1, 1 }, { 1, -1 }, { -1, 1 }, { -1, -1 } }
 local standCache = {}
 local STAND_MS = 5000
 -- How many times each approach square has failed; grows the skip time.
+-- key -> { n = count, at = ms of the last failure }; forgotten after FAIL_FORGET_MS.
 local failedStandCounts = {}
+local FAIL_FORGET_MS = 3600000
+
+-- Drop remembered sides and failures that have run out, so these tables don't
+-- grow for the whole session.
+local lastPrune = 0
+local function pruneStands(now, failedStandUntil)
+    if now - lastPrune < 60000 then return end
+    lastPrune = now
+    for k, e in pairs(failedStandCounts) do
+        if type(e) ~= "table" or now - (e.at or 0) > FAIL_FORGET_MS then failedStandCounts[k] = nil end
+    end
+    for k, t in pairs(failedStandUntil or {}) do
+        if now >= t then failedStandUntil[k] = nil end
+    end
+    for id, cache in pairs(standCache) do
+        local any = false
+        for k, e in pairs(cache) do
+            if type(e) == "table" and e.untilMs and now >= e.untilMs then cache[k] = nil else any = true end
+        end
+        if not any then standCache[id] = nil end
+    end
+end
 
 function Q.standingSquare(npc, target, br, now, failedStandUntil)
     if not target then return nil end
@@ -273,10 +296,27 @@ end
 -- repeat failures, so the next try picks another side. A mess nobody can get
 -- to is left alone for 10 minutes (longer on repeat), with everything else
 -- planned out of that same piece of furniture left too.
-function Q.onFail(id, job, run, now, claims, unreachedTries, failedStandUntil)
+-- How many times a tidy spot couldn't be reached. Entries are { n, h } (h = game
+-- hours of the last failure); old saves stored a plain number. A count older
+-- than a game day is forgotten, and a success clears it (Q.onDone).
+local TRIES_FORGET_H = 24
+local function hoursNow() return getGameTime():getWorldAgeHours() end
+local function triesOf(unreachedTries, key)
+    local e = unreachedTries[key]
+    if type(e) == "number" then return e end
+    if type(e) == "table" and hoursNow() - (e.h or 0) <= TRIES_FORGET_H then return e.n or 0 end
+    return 0
+end
+
+function Q.onDone(job, unreachedTries)
+    if job and job.task and unreachedTries then unreachedTries[job.task] = nil end
+end
+
+function Q.onFail(id, job, run, now, claims, unreachedTries, failedStandUntil, markUnreached, planned)
     claims = claims or {}
     unreachedTries = unreachedTries or {}
     failedStandUntil = failedStandUntil or {}
+    pruneStands(now, failedStandUntil)
     -- A failed walk (nowhere to go from where it stands) must not let the tidier
     -- start the next trip at once: each try fails in the same second and leaves
     -- more of the base marked for 10 minutes. Wait a little, longer on repeats.
@@ -291,28 +331,45 @@ function Q.onFail(id, job, run, now, claims, unreachedTries, failedStandUntil)
     end
     if job.stand and sb("EnableFailedSideMemory") then
         local key = keyOfSquare(job.stand)
-        local n = (failedStandCounts[key] or 0) + 1
-        failedStandCounts[key] = n
+        local e = failedStandCounts[key]
+        if type(e) ~= "table" or now - (e.at or 0) > FAIL_FORGET_MS then e = { n = 0 } end
+        e.n, e.at = e.n + 1, now
+        failedStandCounts[key] = e
         local skipMs = 300000
-        if n == 2 then skipMs = 600000
-        elseif n >= 3 then skipMs = 1800000 end
+        if e.n == 2 then skipMs = 600000
+        elseif e.n >= 3 then skipMs = 1800000 end
         failedStandUntil[key] = now + skipMs
-        if run.failedWalk then
+        -- another side may still work: only this approach is set aside for now
+        if run.failedWalk and e.n < 3 then
             LOS.log("TIDY npc=%d could not reach approach tile %s; will try another side", id, keyOfSquare(job.stand))
             return
         end
-        if job.kind == "put" and job.container then
+        if job.kind == "put" and job.container and e.n < 3 then
             LOS.log("TIDY npc=%d couldn't use the %s at %d,%d from that side; will try another side", id,
                 tostring(job.container:getType()), job.object and job.object:getX() or 0, job.object and job.object:getY() or 0)
             return
         end
     end
+    -- Where things go couldn't be reached: pass it over a while, so its things go
+    -- elsewhere or wait, instead of walking to it again at once.
+    if job.kind == "put" and job.container then
+        if markUnreached then markUnreached(job.container) end
+        LOS.log("TIDY npc=%d couldn't get to where things go (the %s at %d,%d): passed over for now, its things go elsewhere or wait",
+            id, tostring(job.container:getType()), job.object and job.object:getX() or 0, job.object and job.object:getY() or 0)
+        return
+    end
     local leaveMs = CLAIM_MS * 5
     if job.task then
-        local n = (unreachedTries[job.task] or 0) + 1
-        unreachedTries[job.task] = n
+        local n = triesOf(unreachedTries, job.task) + 1
+        unreachedTries[job.task] = { n = n, h = hoursNow() }
         leaveMs = leaveMs * ((n >= 3 and 12) or (n == 2 and 3) or 1)
         claims[job.task] = { id = -1, untilMs = now + leaveMs }
+    end
+    -- every other move planned out of that same piece of furniture is left too
+    if job.kind ~= "pickup" and job.container and planned then
+        for _, t in ipairs(planned) do
+            if t.kind == "container" and t.c == job.container then claims[t.key] = { id = -1, untilMs = now + leaveMs } end
+        end
     end
     LOS.log("TIDY npc=%d couldn't get to the mess: it and everything else planned out of there is left for %d minutes",
         id, math.floor(leaveMs / 60000))

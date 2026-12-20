@@ -141,7 +141,7 @@ local function raise(f, id, npc, key, label, chore, noBase, needs)
     sayTo(npc, line)
     local player = getSpecificPlayer(0)
     if player and not player:isDead() and player.setHaloNote then
-        player:setHaloNote(nameOf(id) .. " needs " .. thing .. (job and (" for " .. job) or "") .. " (Talk menu)", 255, 220, 120, 0.4)
+        player:setHaloNote(nameOf(id) .. " needs " .. thing .. (job and (" for " .. job) or "") .. " (Talk menu)", 255, 220, 120, 400)
     end
     LOS.log("MATASK npc=%d asks about %s for %s%s%s", id, tostring(key), chore, noBase and " (nothing left in the base)" or "",
         q.tree and string.format(" (nearest trees %d tiles away at %d,%d)", q.tree.dist, q.tree.x, q.tree.y) or "")
@@ -172,7 +172,7 @@ local function raiseFar(f, id, npc, key, label, chore, far)
     sayTo(npc, line)
     local player = getSpecificPlayer(0)
     if player and not player:isDead() and player.setHaloNote then
-        player:setHaloNote(nameOf(id) .. " asks to go further for " .. thing .. " (Talk menu)", 255, 220, 120, 0.4)
+        player:setHaloNote(nameOf(id) .. " asks to go further for " .. thing .. " (Talk menu)", 255, 220, 120, 400)
     end
     LOS.log("MATASK npc=%d asks to go past %d tiles for %s (%s)", id, M.SCAVENGE_RANGE, tostring(key),
         far and far.dist and string.format("nearest place %d tiles from the base", far.dist) or "distance unknown")

@@ -46,8 +46,10 @@ Bd.fill = function(beds)
         end)
         return list
     end
-    local n = origFill(beds)
+    -- put Bd.people back even if the original errors, or it stays swapped for good
+    local ok, n = pcall(origFill, beds)
     Bd.people = origPeople
+    if not ok then error(n, 0) end
     -- Move a healthy survivor out of a bed for each needy one still without a bed.
     -- Unassign the healthy one first, then give the bed to the needy one with a
     -- large sleeps value so assign() does not evict anyone else.

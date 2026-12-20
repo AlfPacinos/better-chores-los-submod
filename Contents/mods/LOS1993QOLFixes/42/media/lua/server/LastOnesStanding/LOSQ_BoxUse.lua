@@ -40,17 +40,27 @@ local B = LOS.QBoxes
 -- Actions ----------------------------------------------------------------------
 
 local function toHand(npc, it)
-    if not it then return end
+    if not it then return nil end
     local inv = npc:getInventory()
-    if it:getContainer() == inv then return end
+    if it:getContainer() == inv then return nil end
     local from = it:getContainer()
     if from then from:Remove(it) end
     inv:AddItem(it)
+    return from
+end
+
+-- the game won't open it after all: the box goes back where it was
+local function putBack(npc, it, from)
+    local inv = npc:getInventory()
+    if from and it:getContainer() == inv then
+        inv:Remove(it)
+        from:AddItem(it)
+    end
 end
 
 local function unpackAction(npc, item, recipe)
     if not (item and recipe) then return nil, "nothing to open" end
-    toHand(npc, item)
+    local from = toHand(npc, item)
     local containers = ArrayList.new()
     containers:add(npc:getInventory())
     local logic = HandcraftLogic.new(npc, nil, nil)
@@ -58,6 +68,7 @@ local function unpackAction(npc, item, recipe)
     logic:setRecipeFromContextClick(recipe, item)
     local ok, can = pcall(function() return logic:canPerformCurrentRecipe() end)
     if not (ok and can) then
+        putBack(npc, item, from)
         return nil, string.format("%s: the game won't let it be opened", tostring(item:getType()))
     end
     return ISHandcraftAction.FromLogic(logic, 0)

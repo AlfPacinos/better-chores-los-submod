@@ -22,20 +22,25 @@ local function isSledge(it)
 end
 Q.isSledge = isSledge
 
--- 1. Weapon choice: when the best pick is a sledgehammer, ask again with it
--- left out, until nothing but sledgehammers are left.
+-- 1. Weapon choice: while the original picks, a sledgehammer ranks below
+-- everything (-1 never beats its starting rank of 0), so it is never chosen and
+-- the item the caller left out ("except") stays left out.
 local L = LOS.Loadout
 if L and L.backupMelee and not L.LOSQ_noSledge then
     L.LOSQ_noSledge = true
     local backupMelee = L.backupMelee
     L.backupMelee = function(npc, toSwing, except, ...)
-        local skip = except
-        for _ = 1, 20 do
-            local it = backupMelee(npc, toSwing, skip, ...)
-            if not isSledge(it) then return it end
-            skip = it
+        local meleeRank = L.meleeRank
+        L.meleeRank = function(n, it, ...)
+            if isSledge(it) then return -1 end
+            return meleeRank(n, it, ...)
         end
-        return nil
+        local ok, it = pcall(backupMelee, npc, toSwing, except, ...)
+        L.meleeRank = meleeRank
+        if not ok then error(it, 0) end
+        -- the set-aside weapon is returned before ranking
+        if isSledge(it) then return nil end
+        return it
     end
 end
 

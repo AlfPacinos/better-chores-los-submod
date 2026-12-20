@@ -339,6 +339,12 @@ function Td.priorityPlaceFor(kind, item, x, y, skip, notC)
         end
     end
     if not best then return nil end
+    -- already in a priority-room box at least as high: it stays (no back and forth)
+    if notC then
+        for _, e in ipairs(list) do
+            if e.c == notC and e.level >= bestLevel then return nil end
+        end
+    end
     return best.obj, best.c, best.sq
 end
 
@@ -486,6 +492,7 @@ local function scanBody(now, place)
             local wo = wos:get(i)
             local it = wo:getItem()
             local md = it and it:getModData()
+            if md and LOSQ_ClearStaleCraft then LOSQ_ClearStaleCraft(md) end
             if it and inZone(sq) and not wo:isExtendedPlacement() and not NOT_TIDIED[it:getFullType()] then
                 if it:isEquipped() or (md and (md.LOS_InUse or md.LOS_Crafting)) then
                     inUseSkipped.floorTotal = inUseSkipped.floorTotal + 1
@@ -642,6 +649,7 @@ local function scanBody(now, place)
         for i = 0, items:size() - 1 do
             local it = items:get(i)
             local itmd = it and it:getModData()
+            if itmd and LOSQ_ClearStaleCraft then LOSQ_ClearStaleCraft(itmd) end
             -- Skip items the player is using right now.
             if it and (it:isEquipped() or (itmd and (itmd.LOS_InUse or itmd.LOS_Crafting))) then
                 inUseSkipped.containerTotal = inUseSkipped.containerTotal + 1
@@ -675,7 +683,7 @@ local function scanBody(now, place)
 
             local stray = kind == nil and not src.house and not anySrc and src.mark ~= nil and not place.list
             if ((kind and not right) or stray) and not NOT_TIDIED[it:getFullType()] and not (src.cold and not deadCold and instanceof(it, "Food")) then
-                local dobj, dc, dsq, marked = place.placeFor(place, kind, it, src.sq:getX(), src.sq:getY(), src.c)
+                local dobj, dc, dsq, marked = place.placeFor(place, kind, it, src.sq:getX(), src.sq:getY(), nil, src.c)
                 local ok = marked or (not src.house and not anySrc and dobj ~= nil and takesAnything(markOf(dobj)))
                 if deadCold and dobj then ok = LOS.QTidy.deadColdDest(dc) end
 
@@ -1300,9 +1308,15 @@ local function tidyEnd(run, npc, how, why)
             math.floor(REPEAT_LEAVE_MS / 60000))
         return
     end
-    if how ~= "failed" or not (run.failedWalk or run.failedTake) then return end
+    if how ~= "failed" then
+        if how == "done" then LOS.QTidy.onDone(job, unreachedTries) end
+        return
+    end
+    if not (run.failedWalk or run.failedTake) then return end
     -- Better Chores hook (LOSQ_TidyHooks.lua): failed sides, longer retries, leave a stuck spot alone
-    LOS.QTidy.onFail(id, job, run, now, claims, unreachedTries, failedStandUntil)
+    local memo = run.place and scans[run.place.key]
+    LOS.QTidy.onFail(id, job, run, now, claims, unreachedTries, failedStandUntil,
+        function(c) unreachedUntil[containerKey(c)] = now + UNREACHED_MS end, memo and memo.list or nil)
 end
 
 -- Better Chores hook: another chore (emptying a pack into its own place) found that place

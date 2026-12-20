@@ -68,6 +68,13 @@ O.leaveBehind = function(...)
     local pf2 = O.playerFaction and O.playerFaction() or nil
     if pf2 and snap then
         pf2.marks = snap.marks
+        -- the beds are kept, but not who slept in them: those survivors left with
+        -- the dead character, and their ids would keep every bed "full"
+        if type(snap.beds) == "table" then
+            for _, e in pairs(snap.beds) do
+                if type(e) == "table" then e.ids = {} end
+            end
+        end
         pf2.beds = snap.beds
         pf2.walls = snap.walls
         pf2.plots = snap.plots

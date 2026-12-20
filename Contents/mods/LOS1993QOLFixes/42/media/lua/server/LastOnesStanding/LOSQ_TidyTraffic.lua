@@ -69,8 +69,10 @@ local function routeBlocker(walk)
         end
     end
     if walk.step then addWaypoint(points, walk.step) end
+    -- goal() already gives the middle of the tile (or the exact spot of a person),
+    -- so it goes in as it is, not through addWaypoint's half-tile
     local gx, gy, gz = walk:goal()
-    addWaypoint(points, { x = gx, y = gy, z = gz })
+    if gx and gy and gz then points[#points + 1] = { x = gx, y = gy, z = gz } end
     for i = 1, #points - 1 do
         local obj, sq = checkSegment(points[i], points[i + 1], npc)
         if obj then return obj, sq end

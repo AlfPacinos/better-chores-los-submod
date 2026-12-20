@@ -28,18 +28,30 @@ local NOTHING = "There's nothing here that needs cooking."
 -- Actions ----------------------------------------------------------------------
 
 local function toHand(npc, it)
-    if not it then return end
+    if not it then return nil end
     local inv = npc:getInventory()
-    if it:getContainer() == inv then return end
+    if it:getContainer() == inv then return nil end
     local from = it:getContainer()
     if from then from:Remove(it) end
     inv:AddItem(it)
+    return from
+end
+
+-- the game won't do it after all: what was taken goes back where it was
+local function putBack(npc, moved)
+    local inv = npc:getInventory()
+    for _, m in ipairs(moved) do
+        if m.from and m.it:getContainer() == inv then
+            inv:Remove(m.it)
+            m.from:AddItem(m.it)
+        end
+    end
 end
 
 local function craftAction(npc, item, recipe, tools, surface, care)
     if not (item and recipe) then return nil, "nothing to use" end
-    toHand(npc, item)
-    for _, t in ipairs(tools or {}) do toHand(npc, t) end
+    local moved = { { it = item, from = toHand(npc, item) } }
+    for _, t in ipairs(tools or {}) do moved[#moved + 1] = { it = t, from = toHand(npc, t) } end
     local containers = ArrayList.new()
     containers:add(npc:getInventory())
     local logic = HandcraftLogic.new(npc, nil, nil)
@@ -48,6 +60,7 @@ local function craftAction(npc, item, recipe, tools, surface, care)
     logic:setRecipeFromContextClick(recipe, item)
     local ok, can = pcall(function() return logic:canPerformCurrentRecipe() end)
     if not (ok and can) then
+        putBack(npc, moved)
         return nil, string.format("%s: the game won't let it be opened", tostring(item:getType()))
     end
     local action = ISHandcraftAction.FromLogic(logic, 0)

@@ -61,13 +61,27 @@ local function hasWater(t)
     return false
 end
 
+-- rank runs on every chore decision of every idle survivor: the answer (which
+-- scans storage and looks for water nearby) is kept for 30 seconds per survivor
+local RESERVE_MS = 30000
+local reserveCache = setmetatable({}, { __mode = "k" })
+local function reserveNeededCached(npc)
+    local t = getTimestampMs()
+    local c = reserveCache[npc]
+    if c and t < c.untilMs then return c.v end
+    local ok, v = pcall(reserveNeeded, npc)
+    v = ok and v or false
+    if v and not (c and c.v) then LOS.log("[LOSQ] water reserve: filling spare bottles (stock below target)") end
+    reserveCache[npc] = { v = v, untilMs = t + RESERVE_MS }
+    return v
+end
+
 local origRank = Jb.rank
 Jb.rank = function(kinds, npc, rec, now)
     local out, rows = origRank(kinds, npc, rec, now)
     if out and npc and not hasWater(out) then
-        if reserveNeeded(npc) then
+        if reserveNeededCached(npc) then
             table.insert(out, "water")
-            LOS.log("[LOSQ] water reserve: filling spare bottles (stock below target)")
         end
     end
     return out, rows

@@ -39,3 +39,27 @@ option LOS1993QOLFixes.EnableDebug
     page = LOS1993QOLFixes,
     translation = LOS1993QOLFixes_EnableDebug,
 }
+
+option LOS1993QOLFixes.EnableBetterBeds
+{
+    type = boolean,
+    default = true,
+    page = LOS1993QOLFixes,
+    translation = LOS1993QOLFixes_EnableBetterBeds,
+}
+
+option LOS1993QOLFixes.EnableMoraleBoosts
+{
+    type = boolean,
+    default = true,
+    page = LOS1993QOLFixes,
+    translation = LOS1993QOLFixes_EnableMoraleBoosts,
+}
+
+option LOS1993QOLFixes.EnableWaterReserve
+{
+    type = boolean,
+    default = true,
+    page = LOS1993QOLFixes,
+    translation = LOS1993QOLFixes_EnableWaterReserve,
+}

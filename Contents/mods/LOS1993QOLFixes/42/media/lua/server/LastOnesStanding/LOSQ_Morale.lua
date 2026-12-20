@@ -71,6 +71,8 @@ end
 local origUpdate = M.update
 M.update = function(now)
     origUpdate(now)
+    -- no base: nothing to be clean (the stain count is simply 0 then)
+    if not (St and St.base and St.base()) then return end
     local clean = true
     if LOS.Clean and LOS.Clean.need then
         local ok, _, n = pcall(LOS.Clean.need, now)
@@ -86,8 +88,11 @@ M.update = function(now)
             local amt = 0
             if clean then amt = amt + 0.5 end
             if powered then amt = amt + 0.5 end
-            if amt > 0 and (not rec.qolMoraleAt or now - rec.qolMoraleAt > 3600000) then
-                rec.qolMoraleAt = now
+            -- once per game hour (the original's morale works in game hours, not real time)
+            local h = getGameTime():getWorldAgeHours()
+            if amt > 0 and (not rec.qolMoraleH or h - rec.qolMoraleH >= 1) then
+                rec.qolMoraleH = h
+                rec.qolMoraleAt = nil
                 M.bump(rec, amt, nil, nil)
             end
         end

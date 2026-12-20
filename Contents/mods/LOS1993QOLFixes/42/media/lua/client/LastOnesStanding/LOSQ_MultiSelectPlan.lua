@@ -178,20 +178,57 @@ local function snapshotMarks()
     return deepCopy(LOS.Storage.marks() or {})
 end
 
-local function restoreMarks(snap)
-    local marks = LOS.Storage.marks()
-    if not marks then return end
-    for k in pairs(marks) do marks[k] = nil end
-    for k, v in pairs(snap or {}) do marks[k] = deepCopy(v) end
+-- Undo/redo keep only what one change touched: { [key] = { b = before, a = after } }.
+-- Undoing puts back just those marks, so marks made since (here or through the
+-- right-click menu) are left alone.
+local function deltaOf(before, after)
+    local d, any = {}, false
+    for k, v in pairs(before) do
+        if not sameMarks(v, after[k]) then d[k] = { b = deepCopy(v), a = deepCopy(after[k]) }; any = true end
+    end
+    for k, v in pairs(after) do
+        if before[k] == nil then d[k] = { b = nil, a = deepCopy(v) }; any = true end
+    end
+    return any and d or nil
 end
 
-local function pushStack(stack, snap)
-    table.insert(stack, 1, snap)
+-- Keep the container's own name in step with its mark, as the original's
+-- rename() does: only a name the mark itself set is changed or cleared.
+local function syncName(was, now)
+    local at = now or was
+    if type(at) ~= "table" or not (at.x and LOS.Storage.boxOfMark) then return end
+    local ok, obj, c = pcall(LOS.Storage.boxOfMark, at)
+    if not (ok and obj and c) then return end
+    local current = c:getCustomName()
+    local oldName = type(was) == "table" and was.named or nil
+    local newName = type(now) == "table" and now.named or nil
+    if current ~= nil and current ~= oldName then return end
+    if newName then
+        c:setCustomName(newName)
+    elseif oldName then
+        obj:getModData()[c:getType() .. "_customContainerName"] = nil
+    end
+end
+
+local function applyDelta(delta, side)
+    local marks = LOS.Storage.marks()
+    if not (marks and delta) then return end
+    for k, e in pairs(delta) do
+        local was = marks[k]
+        marks[k] = deepCopy(e[side])
+        syncName(was, marks[k])
+    end
+end
+
+local function pushStack(stack, entry)
+    table.insert(stack, 1, entry)
     while #stack > MAX_UNDO do table.remove(stack) end
 end
 
 local function recordUndo(before)
-    pushStack(markUndo, before)
+    local d = deltaOf(before, snapshotMarks())
+    if not d then return end
+    pushStack(markUndo, d)
     markRedo = {}
 end
 
@@ -205,15 +242,17 @@ end
 
 local function doMarkUndo()
     if #markUndo == 0 then return false end
-    pushStack(markRedo, snapshotMarks())
-    restoreMarks(table.remove(markUndo, 1))
+    local d = table.remove(markUndo, 1)
+    applyDelta(d, "b")
+    pushStack(markRedo, d)
     return true
 end
 
 local function doMarkRedo()
     if #markRedo == 0 then return false end
-    pushStack(markUndo, snapshotMarks())
-    restoreMarks(table.remove(markRedo, 1))
+    local d = table.remove(markRedo, 1)
+    applyDelta(d, "a")
+    pushStack(markUndo, d)
     return true
 end
 
@@ -340,8 +379,16 @@ local function cleanStale(win)
     local changed = markChange(function()
         local marks = LOS.Storage.marks()
         if not (marks and LOS.Storage.boxOfMark) then return end
+        local cell = getCell()
         for k, m in pairs(marks) do
-            if type(m) == "table" and not LOS.Storage.boxOfMark(m) then marks[k] = nil end
+            -- only where the ground is loaded: an unloaded square isn't a missing box
+            local loaded = type(m) == "table" and m.x and cell:getGridSquare(m.x, m.y, m.z or 0) ~= nil
+            if loaded and not LOS.Storage.boxOfMark(m) then
+                local was = m
+                marks[k] = nil
+                -- the box is gone, but clear a name the mark set on anything left there
+                syncName(was, nil)
+            end
         end
     end)
     if changed then refresh(win) end
@@ -487,6 +534,7 @@ local function startRename(win, key)
     if not (key and box) then return end
     win.qolRoomSel = key
     win.qolRenaming = key
+    win.qolRenameMode = win.mode
     box:setText(QRooms.names[key] or "")
     box:setVisible(true)
     box:focus()
@@ -741,6 +789,9 @@ function W:createChildren()
     local keys = player and player:getModData().LOS_PlanSel
     if type(keys) == "table" then
         for _, k in ipairs(keys) do self.qolSelected[k] = true end
+        -- a selection brought back from last time comes with multi-select on, so it
+        -- can be seen, counted and changed (not just highlighted)
+        if #keys > 0 then self.qolMultiOn = true end
     end
     local h = self.bClear:getHeight()
     self.bMulti = LOSKitButton:new(0, 0, 100, h, multiTitle(self), self, onMulti)
@@ -861,8 +912,16 @@ function W:onMouseDown(x, y)
     if self.mode == "beds" and self.qolMultiOn then
         local bed = self:bedAt(x, y)
         if bed then
-            self.pickedBed = bed.key
             self.qolSelectedBeds[bed.key] = not self.qolSelectedBeds[bed.key] or nil
+            -- the panel shows pickedBed: keep it on a bed that is still selected,
+            -- so a row clicked in the panel acts on the bed it shows
+            if self.qolSelectedBeds[bed.key] then
+                self.pickedBed = bed.key
+            else
+                local sel = selectedBeds(self)
+                self.pickedBed = sel[1] and sel[1].key or bed.key
+            end
+            self.nextScan = 0
             return true
         end
         local key = self:rowAt(x, y)
@@ -872,10 +931,11 @@ function W:onMouseDown(x, y)
                 local kind = string.match(key, "^(%a+):")
                 if kind == "sick" then
                     bedToggleSick(self)
-                elseif kind == "bed" then
-                    return originalMouseDown(self, x, y)
+                    return true
                 end
-                return true
+                -- any other row (a person, "keep this one for me"...) acts on the bed
+                -- the panel is showing, as with one bed selected
+                return originalMouseDown(self, x, y)
             elseif #sel == 1 then
                 self.pickedBed = sel[1].key
                 local result = originalMouseDown(self, x, y)
@@ -1070,6 +1130,9 @@ end
 
 local originalPrerender = W.prerender
 function W:prerender()
+    -- the mode tabs are buttons, so the window's own click handler never sees a
+    -- tab change: drop a half-done room rename when the tab is switched
+    if self.qolRenaming and self.mode ~= self.qolRenameMode then cancelRename(self) end
     if self.mode == "storage" and QRooms.version ~= self.qolRoomVersion then
         self.qolRoomVersion = QRooms.version
         self.qolSearchCache = nil

@@ -8,12 +8,24 @@ require "TimedActions/ISAddItemInRecipe"
 if _G.LOSQ_CraftHooksHooked then return end
 _G.LOSQ_CraftHooksHooked = true
 
+-- The flags are saved with the item. If the game is saved or quit mid-craft they
+-- would stay forever, so each is stamped with this play session; a flag from an
+-- earlier session is stale and cleared when it is next looked at.
+local SESSION = tostring(getTimestampMs()) .. ":" .. tostring(ZombRand(1000000))
+function LOSQ_ClearStaleCraft(md)
+    if md and (md.LOS_InUse or md.LOS_Crafting) and md.LOS_CraftSession ~= SESSION then
+        md.LOS_InUse, md.LOS_Crafting, md.LOS_CraftSession = nil, nil, nil
+    end
+    return md
+end
+
 local function markItem(it)
     if not it then return end
     pcall(function()
         local md = it:getModData()
         md.LOS_InUse = true
         md.LOS_Crafting = true
+        md.LOS_CraftSession = SESSION
         if it.transmitModData then pcall(it.transmitModData, it) end
     end)
 end
@@ -24,6 +36,7 @@ local function unmarkItem(it)
         local md = it:getModData()
         md.LOS_InUse = nil
         md.LOS_Crafting = nil
+        md.LOS_CraftSession = nil
         if it.transmitModData then pcall(it.transmitModData, it) end
     end)
 end
