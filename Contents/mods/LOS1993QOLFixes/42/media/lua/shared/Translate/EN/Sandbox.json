@@ -15,5 +15,17 @@
   "Sandbox_LOS1993QOLFixes_EnableMoraleBoosts": "Morale from a clean, powered base",
   "Sandbox_LOS1993QOLFixes_EnableMoraleBoosts_tooltip": "Companions gain a little morale each hour the base is clean or has power.",
   "Sandbox_LOS1993QOLFixes_EnableWaterReserve": "Keep a water reserve",
-  "Sandbox_LOS1993QOLFixes_EnableWaterReserve_tooltip": "Survivors fill spare bottles when stored water is below its target."
+  "Sandbox_LOS1993QOLFixes_EnableWaterReserve_tooltip": "Survivors fill spare bottles when stored water is below its target.",
+  "Sandbox_LOS1993QOLFixes_EnableQuietChores": "Quiet chores at night and with zombies near",
+  "Sandbox_LOS1993QOLFixes_EnableQuietChores_tooltip": "Chopping, sawing, building walls, boarding windows and taking furniture apart wait for daylight (unless you ordered it) and for nearby zombies to leave.",
+  "Sandbox_LOS1993QOLFixes_QuietNightStart": "Quiet hours start",
+  "Sandbox_LOS1993QOLFixes_QuietNightStart_tooltip": "Hour of the day when loud chores stop (0-23).",
+  "Sandbox_LOS1993QOLFixes_QuietNightEnd": "Quiet hours end",
+  "Sandbox_LOS1993QOLFixes_QuietNightEnd_tooltip": "Hour of the day when loud chores may start again (0-23).",
+  "Sandbox_LOS1993QOLFixes_QuietZombieRadius": "Zombie distance for quiet",
+  "Sandbox_LOS1993QOLFixes_QuietZombieRadius_tooltip": "No loud work while a zombie is this many tiles away or closer. 0 turns this check off.",
+  "Sandbox_LOS1993QOLFixes_EnableSaveFood": "Cook food before it spoils",
+  "Sandbox_LOS1993QOLFixes_EnableSaveFood_tooltip": "When raw food in the base is about to spoil and nobody is ordered to cook, an idle survivor cooks it.",
+  "Sandbox_LOS1993QOLFixes_SaveFoodDays": "Days left counted as about to spoil",
+  "Sandbox_LOS1993QOLFixes_SaveFoodDays_tooltip": "Raw food with this many days or fewer before it goes off gets cooked."
 }

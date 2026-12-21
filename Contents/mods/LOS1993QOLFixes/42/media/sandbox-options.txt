@@ -63,3 +63,59 @@ option LOS1993QOLFixes.EnableWaterReserve
     page = LOS1993QOLFixes,
     translation = LOS1993QOLFixes_EnableWaterReserve,
 }
+
+option LOS1993QOLFixes.EnableQuietChores
+{
+    type = boolean,
+    default = true,
+    page = LOS1993QOLFixes,
+    translation = LOS1993QOLFixes_EnableQuietChores,
+}
+
+option LOS1993QOLFixes.QuietNightStart
+{
+    type = integer,
+    min = 0,
+    max = 23,
+    default = 21,
+    page = LOS1993QOLFixes,
+    translation = LOS1993QOLFixes_QuietNightStart,
+}
+
+option LOS1993QOLFixes.QuietNightEnd
+{
+    type = integer,
+    min = 0,
+    max = 23,
+    default = 6,
+    page = LOS1993QOLFixes,
+    translation = LOS1993QOLFixes_QuietNightEnd,
+}
+
+option LOS1993QOLFixes.QuietZombieRadius
+{
+    type = integer,
+    min = 0,
+    max = 60,
+    default = 20,
+    page = LOS1993QOLFixes,
+    translation = LOS1993QOLFixes_QuietZombieRadius,
+}
+
+option LOS1993QOLFixes.EnableSaveFood
+{
+    type = boolean,
+    default = true,
+    page = LOS1993QOLFixes,
+    translation = LOS1993QOLFixes_EnableSaveFood,
+}
+
+option LOS1993QOLFixes.SaveFoodDays
+{
+    type = double,
+    min = 0.25,
+    max = 5.0,
+    default = 1.0,
+    page = LOS1993QOLFixes,
+    translation = LOS1993QOLFixes_SaveFoodDays,
+}

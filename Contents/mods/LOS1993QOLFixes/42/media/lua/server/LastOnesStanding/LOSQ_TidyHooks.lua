@@ -354,6 +354,10 @@ function Q.onFail(id, job, run, now, claims, unreachedTries, failedStandUntil, m
     -- elsewhere or wait, instead of walking to it again at once.
     if job.kind == "put" and job.container then
         if markUnreached then markUnreached(job.container) end
+        if LOS.QStatus then
+            LOS.QStatus.set(id, string.format("Can't reach the %s at %d,%d to put things away", tostring(job.container:getType()),
+                job.object and job.object:getX() or 0, job.object and job.object:getY() or 0), 120000)
+        end
         LOS.log("TIDY npc=%d couldn't get to where things go (the %s at %d,%d): passed over for now, its things go elsewhere or wait",
             id, tostring(job.container:getType()), job.object and job.object:getX() or 0, job.object and job.object:getY() or 0)
         return
@@ -370,6 +374,10 @@ function Q.onFail(id, job, run, now, claims, unreachedTries, failedStandUntil, m
         for _, t in ipairs(planned) do
             if t.kind == "container" and t.c == job.container then claims[t.key] = { id = -1, untilMs = now + leaveMs } end
         end
+    end
+    if LOS.QStatus then
+        local where = job.container and ("the " .. tostring(job.container:getType())) or "a mess"
+        LOS.QStatus.set(id, string.format("Can't get to %s to tidy it: left for %d min", where, math.floor(leaveMs / 60000)), 120000)
     end
     LOS.log("TIDY npc=%d couldn't get to the mess: it and everything else planned out of there is left for %d minutes",
         id, math.floor(leaveMs / 60000))
