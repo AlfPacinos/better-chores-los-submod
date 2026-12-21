@@ -1113,6 +1113,25 @@ function W:draw()
     local L, f = self.L, self.floor
     if not (L and f) then return end
     drawHighlights(self)
+    -- keep the main-storage star visible above room-priority fills
+    if self.mode == "storage" and f.conts and f.tile then
+        local St = LOS.Storage
+        local t, ox, oy = f.tile, f.ox, f.oy
+        local inset = math.max(1, math.floor(t * 0.15))
+        local s = math.max(3, t - inset * 2)
+        for _, e in ipairs(f.conts) do
+            local isMain = St.mainOf(e.obj, e.index or 0)
+            if not isMain and e.obj and e.obj.getModData then
+                local md = e.obj:getModData()
+                if md and md.LOS_GroupStorage then isMain = true end
+            end
+            if isMain then
+                local x = ox + (e.x - f.x0) * t + inset
+                local y = oy + (e.y - f.y0) * t + inset
+                self:mainBox(x, y, s)
+            end
+        end
+    end
     drawStatus(self)
     if self.mode == "storage" and f.conts and #f.conts == 0 and (self.qolFilter or self.qolSearchActive) then
         local text = T("No containers match.")

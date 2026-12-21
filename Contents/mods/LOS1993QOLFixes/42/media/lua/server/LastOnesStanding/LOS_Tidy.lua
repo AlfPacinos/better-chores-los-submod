@@ -73,6 +73,7 @@ Td.priorityRooms = Td.priorityRooms or {}
 local SCAN_MS = 45000
 
 
+local SLICE_MS, SLICE_GAP_MS = 4, 12
 local IDLE_MS = 90000
 local CLAIM_MS = 120000
 
@@ -92,7 +93,7 @@ local UNREACHED_MS = 120000
 local HOME_TRIPS = 12
 local NOT_TIDIED = { ["Base.Log"] = true, ["Base.LongStick"] = true, ["Base.Sapling"] = true }
 local NEVER_EMPTIED = { stove = true, microwave = true, barbecue = true, fireplace = true, woodstove = true,
-                        campfire = true, clothingdryer = true, clothingwasher = true, composter = true, bin = true,
+                        campfire = true, clothingdryer = true, clothingwasher = true, composter = true, bin = true, dumpster = true,
                         toaster = true, coffeemaker = true }
 
 
@@ -356,6 +357,9 @@ local function basePlaceFor(place, kind, item, x, y, reachedOrNot, notC)
         if reachedOrNot then return isFull(pc, now) end
         return not usable(pc, now)
     end
+    -- compost: what belongs on a heap goes there first (original 1.5)
+    local heap = item and LOS.Compost and LOS.Compost.placeFor(item, x, y, now, skipC)
+    if heap then return heap.obj, heap.c, heap.sq, true end
     -- Priority rooms get non-food items first; food goes to its proper container.
     local pobj, pc, psq = Td.priorityPlaceFor(kind, item, x, y, skipC, notC)
     if pobj then return pobj, pc, psq, true end
@@ -471,6 +475,13 @@ end
 
 
 
+-- The scan runs a few milliseconds at a time (as in the original), so a big
+-- base does not stall the game while it is looked over.
+local sliceUntil = nil
+local function pause()
+    if sliceUntil and getTimestampMs() >= sliceUntil then coroutine.yield() end
+end
+
 local function scanBody(now, place)
     local St, cell = LOS.Storage, getCell()
     local out = {}
@@ -485,6 +496,7 @@ local function scanBody(now, place)
     local row = nil
     LOS.eachSquare(place.parts, function(sq, x, y)
         if y ~= row then
+            if row then pause() end
             row = y
         end
         local wos = (not place.building or sq:getBuilding() == place.building) and sq:getWorldObjects()
@@ -505,6 +517,7 @@ local function scanBody(now, place)
                 end
             end
             if it and inZone(sq) and not wo:isExtendedPlacement() and not NOT_TIDIED[it:getFullType()] and not md.LOS_WallSite
+                    and not (LOS.Movers and LOS.Movers.claimed(it))
                     and md.LOS_Placed ~= keyOfSquare(sq) and wo:getOffZ() <= ON_FURNITURE
                     and not (md.LOS_TidyLeft and age < md.LOS_TidyLeft)
                     and it:getUnequippedWeight() <= TOO_HEAVY and not packedBag(it)
@@ -536,15 +549,18 @@ local function scanBody(now, place)
 
 
 
+
+
+        local function leftAlone(c) return St.cooksIn(c) or St.GARBAGE[c:getType()] == true or c:getType() == "composter" end
         local mainC = {}
         for _, e in ipairs(St.mains()) do
             mainC[e.c] = true
-            if not St.cooksIn(e.c) then table.insert(sources, { obj = e.obj, c = e.c, sq = e.sq, mark = markOf(e.obj), main = true }) end
+            if not leftAlone(e.c) then table.insert(sources, { obj = e.obj, c = e.c, sq = e.sq, mark = markOf(e.obj), main = true }) end
         end
         for _, mark in pairs(St.marks()) do
             if type(mark) == "table" and mark.x and not mark.private and mark.types and St.inBase(mark.x, mark.y) then
                 local o, c, sq = St.boxOfMark(mark)
-                if c and not mainC[c] and not St.cooksIn(c) then table.insert(sources, { obj = o, c = c, sq = sq, mark = mark }) end
+                if c and not mainC[c] and not leftAlone(c) then table.insert(sources, { obj = o, c = c, sq = sq, mark = mark }) end
             end
         end
 
@@ -553,6 +569,7 @@ local function scanBody(now, place)
         row = nil
         LOS.eachSquare(place.parts, function(sq, x, y)
             if y ~= row then
+                if row then pause() end
                 row = y
             end
             local objs = sq:getObjects()
@@ -594,6 +611,7 @@ local function scanBody(now, place)
         local cars = LOS.vehicles and LOS.vehicles()
         for vi = 0, (cars and cars:size() or 0) - 1 do
             local v = cars:get(vi)
+            pause()
             if v and not v:getDriver() and math.abs(v:getCurrentSpeedKmHour()) < 1 and St.inBase(v:getX(), v:getY()) then
                 for pi = 0, v:getPartCount() - 1 do
                     local part = v:getPartByIndex(pi)
@@ -625,6 +643,7 @@ local function scanBody(now, place)
         return best
     end
     for _, e in ipairs(homeless) do
+        pause()
         local sp = spareFor(e.items[1], e.sq, nil)
         if sp then
             e.dest = { obj = sp.obj, c = sp.c, sq = sp.sq }
@@ -643,6 +662,7 @@ local function scanBody(now, place)
         out = filtered
     end
     for _, src in ipairs(sources) do
+        pause()
         local byDest = {}
         local items = src.c:getItems()
         local anySrc = not src.house and not src.trunk and takesAnything(src.mark)
@@ -681,8 +701,11 @@ local function scanBody(now, place)
             local deadCold = LOS.QTidy.deadCold(src, it)
             if deadCold then right = false end
 
+            local forHeap = not place.list and LOS.Compost ~= nil and LOS.Compost.placeFor(it, src.sq:getX(), src.sq:getY(), now,
+                function(pc) return not usable(pc, now) end) ~= nil
             local stray = kind == nil and not src.house and not anySrc and src.mark ~= nil and not place.list
-            if ((kind and not right) or stray) and not NOT_TIDIED[it:getFullType()] and not (src.cold and not deadCold and instanceof(it, "Food")) then
+            if ((kind and not right) or stray or forHeap) and not NOT_TIDIED[it:getFullType()]
+                    and (forHeap or not (src.cold and not deadCold and instanceof(it, "Food"))) then
                 local dobj, dc, dsq, marked = place.placeFor(place, kind, it, src.sq:getX(), src.sq:getY(), nil, src.c)
                 local ok = marked or (not src.house and not anySrc and dobj ~= nil and takesAnything(markOf(dobj)))
                 if deadCold and dobj then ok = LOS.QTidy.deadColdDest(dc) end
@@ -775,18 +798,49 @@ end
 
 
 
--- Synchronous, throttled scan: simpler and more predictable than the old
--- coroutine-sliced version.
+local looking, lastSlice = {}, 0
+local EMPTY = {}
 local function lookOver(now, place)
     local key = place.key
     local memo = scans[key]
     if memo and now < memo.at then return memo.list end
-    local out = scanBody(now, place)
-    scans[key] = { list = out, at = now + SCAN_MS, seen = now }
-    return out
+    local stale = memo == nil or memo.at == 0
+    if not coroutine then
+        local out = scanBody(now, place)
+        scans[key] = { list = out, at = now + SCAN_MS, seen = now }
+        return out
+    end
+    local job = looking[key]
+    if not job then
+        job = { co = coroutine.create(scanBody) }
+        looking[key] = job
+    end
+    local t = getTimestampMs()
+    if t - lastSlice >= SLICE_GAP_MS then
+        lastSlice = t
+        sliceUntil = t + SLICE_MS
+        local ok, out = coroutine.resume(job.co, now, place)
+        sliceUntil = nil
+        if not ok then
+            looking[key] = nil
+            scans[key] = { list = EMPTY, at = now + SCAN_MS, seen = now }
+            error(out)
+        end
+        if coroutine.status(job.co) == "dead" then
+            looking[key] = nil
+            if job.redo then if stale then return EMPTY, true end return memo.list end
+            scans[key] = { list = out, at = now + SCAN_MS, seen = now }
+            return out
+        end
+    end
+    if stale then return EMPTY, true end
+    return memo.list
 end
+
+
 local function forget(key)
     if scans[key] then scans[key].at = 0 end
+    if looking[key] then looking[key].redo = true end
 end
 
 function Td.left(key)
@@ -843,6 +897,7 @@ local function fitsOn(npc, it, floor)
     if Sc.hurtRoom and Sc.costIn and Sc.costIn(dest, it) > Sc.hurtRoom(npc) then return false end
     return true
 end
+Td._fitsOn = fitsOn
 
 
 
@@ -853,6 +908,7 @@ local function costOn(npc, it)
     local dest = Sc.roomIn(npc, it, Sc.packed == nil or Sc.packed(it)) or npc:getInventory()
     return Sc.costIn(dest, it)
 end
+Td._costOn = costOn
 
 local function claimFree(key, id, now)
     local c = claims[key]
@@ -1214,6 +1270,8 @@ local function prune(now)
     for _, k in ipairs(old) do homes[k] = nil end
     return n + #old
 end
+Td._prune = prune
+Td._tables = function() return claims, fullUntil, homes, unreachedUntil end
 
 
 
