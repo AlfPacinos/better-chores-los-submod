@@ -219,40 +219,35 @@ end
 -- Fuel: while the stock is at or below the set target, the upkeep chore does
 -- not take fuel from the base's storage. Fuel already carried, borrowed from
 -- someone, siphoned or pumped is still used. A job already under way finishes.
+-- Only the pick of a stored can ("the gas") is hidden; generator repairs,
+-- borrowing, siphoning and pumping still run.
 require "LastOnesStanding/LOS_Base"
+require "LastOnesStanding/LOS_Steps"
 local Ba = LOS.Base
-if Ba and type(Ba.upkeepStep) == "function" and not T.upkeepHooked then
+local Steps = LOS.Steps
+if Ba and type(Ba.upkeepStep) == "function" and Steps and type(Steps.source) == "function" and not T.upkeepHooked then
     T.upkeepHooked = true
+    local hideStoredFuel = false
 
-    local function isPetrol(it)
-        local fc = it and it:getFluidContainer()
-        return fc ~= nil and not fc:isEmpty() and Fluid and Fluid.Petrol and fc:isPureFluid(Fluid.Petrol)
+    local originalSource = Steps.source
+    Steps.source = function(npc, br, list, now, what)
+        if hideStoredFuel and what == "the gas" then return nil end
+        return originalSource(npc, br, list, now, what)
     end
 
-    -- True when the original upkeep would pick a can of petrol out of the base.
-    local function takesStoredFuel(npc, br, now)
-        if npc:getInventory():getFirstEvalRecurse(isPetrol) then return false end
-        local list, seen = {}, {}
-        local function add(obj, c, sq)
-            if not (obj and c) or seen[c] then return end
-            seen[c] = true
-            local it = c:getFirstEvalRecurse(isPetrol)
-            if it then list[#list + 1] = { obj = obj, c = c, sq = sq, item = it } end
-        end
-        local o, c, sq = LOS.Storage.target()
-        add(o, c, sq)
-        for _, e in ipairs(LOS.Storage.containers()) do add(e.obj, e.c, e.sq) end
-        if #list == 0 then return false end
-        return (LOS.Steps and LOS.Steps.source and LOS.Steps.source(npc, br, list, now, "the gas")) ~= nil
+    local function upkeepDone(ok, ...)
+        hideStoredFuel = false
+        if not ok then error((...), 0) end
+        return ...
     end
 
     local originalUpkeep = Ba.upkeepStep
     Ba.upkeepStep = function(id, npc, br, rec, role, cur, now, ctx)
         local want = T.get("fuel")
-        if want > 0 and not (br and br.upkeep) and not cur and T.count("fuel") <= want
-                and takesStoredFuel(npc, br, now) then
-            if br then br.upkeepIdleUntil = now + 120000 end
-            return false
+        if want > 0 and br and not br.upkeep and not cur and now >= (br.upkeepIdleUntil or 0)
+                and T.count("fuel") <= want then
+            hideStoredFuel = true
+            return upkeepDone(pcall(originalUpkeep, id, npc, br, rec, role, cur, now, ctx))
         end
         return originalUpkeep(id, npc, br, rec, role, cur, now, ctx)
     end

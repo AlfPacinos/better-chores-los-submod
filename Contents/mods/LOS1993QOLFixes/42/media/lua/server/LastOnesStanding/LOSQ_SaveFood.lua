@@ -99,7 +99,10 @@ if Jb and Jb.rank and not Jb.LOSQ_saveFood then
     local rank = Jb.rank
     Jb.rank = function(kinds, npc, rec, now)
         local out, rows = rank(kinds, npc, rec, now)
-        if out and npc and rec and rec.role == "companion" and not has(out, "cook") then
+        -- only for survivors on chores: a lead hand pitching in (own order) stops
+        -- pitching once a batch is on the go and would strand it with the food
+        local onChores = rec and rec.order and rec.order.kind == "chores"
+        if out and npc and onChores and rec.role == "companion" and not has(out, "cook") then
             local t = now or getTimestampMs()
             local n, first = F.spoiling(t)
             if n > 0 and not hasCook() then

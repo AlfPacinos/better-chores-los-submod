@@ -31,6 +31,16 @@ local function isNeedy(id)
     return sick or hp < 0.6
 end
 
+-- a patient lying in (or on the way to) a sick bay bed has no entry in the
+-- ordinary beds, so it must not take a healthy survivor's bed
+local function inSickBay(id)
+    local br = LOS.Brain and LOS.Brain.get and LOS.Brain.get(id)
+    if not br then return false end
+    if br.toBed and br.toBed.sick then return true end
+    if br.asleep and br.asleep.bed and Bd.isSickBed and Bd.isSickBed(br.asleep.bed) then return true end
+    return false
+end
+
 local origFill = Bd.fill
 Bd.fill = function(beds)
     local origPeople = Bd.people
@@ -54,7 +64,7 @@ Bd.fill = function(beds)
     -- Unassign the healthy one first, then give the bed to the needy one with a
     -- large sleeps value so assign() does not evict anyone else.
     for _, id in ipairs(people) do
-        if isNeedy(id) and not Bd.bedOf(id) then
+        if isNeedy(id) and not Bd.bedOf(id) and not inSickBay(id) then
             local victim, key = nil, nil
             for _, other in ipairs(people) do
                 if other ~= id and not isNeedy(other) and Bd.bedOf(other) then

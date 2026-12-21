@@ -38,7 +38,8 @@ end
 local function room(c, item)
     if not item then return true end
     local ok, fits = pcall(function()
-        local free = c:getCapacityWeight() - c:getContentsWeight()
+        -- getCapacityWeight() is what is inside; capacity as LOS_Compost counts it
+        local free = c:getCapacity() - c:getContentsWeight()
         return free >= item:getUnequippedWeight()
     end)
     return not ok or fits

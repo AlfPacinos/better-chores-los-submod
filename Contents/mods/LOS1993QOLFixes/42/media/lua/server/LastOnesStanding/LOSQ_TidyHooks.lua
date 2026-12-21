@@ -410,8 +410,9 @@ function Q.rightFor(src, kind, it)
 end
 
 -- Food in a fridge or freezer without power goes back to the shelves.
+-- Main and marked sources carry no cold flag, so the container type counts too.
 function Q.deadCold(src, it)
-    return src.cold and not src.house and instanceof(it, "Food") and not src.c:isPowered()
+    return (src.cold or COLD[src.c:getType()] == true) and not src.house and instanceof(it, "Food") and not src.c:isPowered()
 end
 
 -- Anywhere that keeps food will do, but not another fridge without power.

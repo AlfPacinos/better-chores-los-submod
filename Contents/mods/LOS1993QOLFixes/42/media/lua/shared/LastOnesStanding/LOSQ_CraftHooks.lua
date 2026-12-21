@@ -55,21 +55,39 @@ end
 local function hookAction(action, collect)
     if not action then return end
     local origStart = action.start
+    -- Marked before the original start, so a start that stops the action at once
+    -- (stop/perform run inside it) clears the flags instead of leaving them set.
     action.start = function(self)
-        if origStart then origStart(self) end
+        self.LOS_CraftEnded = nil
         local marked = collect(self) or {}
         self.LOS_CraftMarked = marked
         markList(marked)
+        local r
+        if origStart then r = origStart(self) end
+        if not self.LOS_CraftEnded and self.LOS_CraftMarked then
+            -- items the original start set up
+            local had = {}
+            for _, it in ipairs(self.LOS_CraftMarked) do had[it] = true end
+            for _, it in ipairs(collect(self) or {}) do
+                if not had[it] then
+                    markItem(it)
+                    table.insert(self.LOS_CraftMarked, it)
+                end
+            end
+        end
+        return r
     end
     local origStop = action.stop
     action.stop = function(self)
+        self.LOS_CraftEnded = true
         unmarkAction(self)
-        if origStop then origStop(self) end
+        if origStop then return origStop(self) end
     end
     local origPerform = action.perform
     action.perform = function(self)
+        self.LOS_CraftEnded = true
         unmarkAction(self)
-        if origPerform then origPerform(self) end
+        if origPerform then return origPerform(self) end
     end
 end
 

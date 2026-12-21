@@ -316,8 +316,9 @@ if wallStep and not Bx.wallHooked then
             local w = Wl.get and Wl.get() or nil
             if w and w.on and not w.paused and now >= (br.nailCartonTryAt or 0) and nailsShort(npc, 4) then
                 if openNailsCarton(npc, br, "WALLS") then return true end
-                if not br.steps and not br.wallJob then
+                if not br.steps and not br.wallJob and now >= (br.nailCartonScanAt or 0) then
                     local e = storageCarton(npc, br)
+                    if not e then br.nailCartonScanAt = now + 60000 end
                     if e and startCartonJob(npc, br, role, now, ctx, e, "WALLS") then return true end
                 end
             end
@@ -338,8 +339,9 @@ if boardStep and not Bx.boardHooked then
         if not cur then
             if now >= (br.nailCartonTryAt or 0) and nailsShort(npc, 2) then
                 if openNailsCarton(npc, br, "BOARD") then return true end
-                if not br.steps and not br.boardJob then
+                if not br.steps and not br.boardJob and now >= (br.nailCartonScanAt or 0) then
                     local e = storageCarton(npc, br)
+                    if not e then br.nailCartonScanAt = now + 60000 end
                     if e and startCartonJob(npc, br, role, now, ctx, e, "BOARD") then return true end
                 end
             end

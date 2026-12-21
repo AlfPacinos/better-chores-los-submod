@@ -194,7 +194,17 @@ local function containerKey(c)
     if not c then return nil end
     local obj = (c.getParent and c:getParent()) or nil
     local sq = (obj and obj.getSquare and obj:getSquare()) or nil
-    if sq then return tostring(c:getType()) .. "@" .. sq:getX() .. "," .. sq:getY() .. "," .. sq:getZ() end
+    if sq then
+        -- object index on the square and container index in the object: two boxes
+        -- of one type on one tile get their own keys
+        local oi = (obj.getObjectIndex and obj:getObjectIndex()) or -1
+        local ci = 0
+        local n = (obj.getContainerCount and obj:getContainerCount()) or 0
+        for i = 0, n - 1 do
+            if obj:getContainerByIndex(i) == c then ci = i break end
+        end
+        return tostring(c:getType()) .. "@" .. sq:getX() .. "," .. sq:getY() .. "," .. sq:getZ() .. "#" .. oi .. "." .. ci
+    end
     return tostring(c)
 end
 
@@ -278,6 +288,14 @@ local function anyKeys(t)
     return false
 end
 
+-- The scan runs a few milliseconds at a time (as in the original), so a big
+-- base does not stall the game while it is looked over. sliceUntil is set only
+-- while the scan coroutine runs, so pause() never yields outside it.
+local sliceUntil = nil
+local function pause()
+    if sliceUntil and getTimestampMs() >= sliceUntil then coroutine.yield() end
+end
+
 -- Containers in rooms marked with tidy priority. Cached for a few seconds.
 local function priorityBoxes(now)
     if Td._priorityBoxes and now < (Td._priorityBoxesAt or 0) then return Td._priorityBoxes end
@@ -285,7 +303,12 @@ local function priorityBoxes(now)
     local St = LOS.Storage
     local b = St.base()
     if b and anyKeys(Td.priorityRooms) then
+        local row = nil
         LOS.eachSquare(b.parts, function(sq, sx, sy)
+            if sy ~= row then
+                if row then pause() end
+                row = sy
+            end
             local key = QRooms.roomKeyOfSquare(sq)
             if key and Td.priorityRooms[key] then
                 local objs = sq:getObjects()
@@ -311,6 +334,35 @@ local function priorityBoxes(now)
     return list
 end
 
+-- How well a priority-room box takes this kind: 1 marked for it, 2 for its
+-- parent kind, 3 marked "anything"; nil if it doesn't take it.
+local function priorityRank(St, e, kind)
+    local mark = St.markOf(e.obj, e.index)
+    if not (mark and mark.types) then return nil end
+    if mark.types[kind] then return 1 end
+    if St.PARENT[kind] and mark.types[St.PARENT[kind]] then return 2 end
+    if mark.types.anything then return 3 end
+    return nil
+end
+
+-- A non-food item already in a priority-room box that takes it, with no
+-- usable box that takes it in a higher priority room, is in the right place:
+-- the scan leaves it there instead of moving it on to its usual box.
+function Td.priorityKeeps(kind, item, c)
+    if not (kind and c) or isFoodForRoom(kind, item) or not anyKeys(Td.priorityRooms) then return false end
+    local St = LOS.Storage
+    local now = getTimestampMs()
+    local own, top = nil, nil
+    for _, e in ipairs(priorityBoxes(now)) do
+        if e.c == c then
+            if priorityRank(St, e, kind) then own = e.level end
+        elseif (not top or e.level > top) and usable(e.c, now) and priorityRank(St, e, kind) then
+            top = e.level
+        end
+    end
+    return own ~= nil and (top == nil or own >= top)
+end
+
 -- A place in a priority room for a non-food item. Food never uses this: it
 -- always goes to its proper container.
 function Td.priorityPlaceFor(kind, item, x, y, skip, notC)
@@ -320,15 +372,7 @@ function Td.priorityPlaceFor(kind, item, x, y, skip, notC)
     local best, bestLevel, bestRank, bestD = nil, nil, nil, nil
     for _, e in ipairs(list) do
         if e.c ~= notC and not (skip and skip(e.c)) then
-            local mark = St.markOf(e.obj, e.index)
-            local rank
-            if mark and mark.types and mark.types[kind] then
-                rank = 1
-            elseif mark and mark.types and St.PARENT[kind] and mark.types[St.PARENT[kind]] then
-                rank = 2
-            elseif mark and mark.types and mark.types.anything then
-                rank = 3
-            end
+            local rank = priorityRank(St, e, kind)
             if rank then
                 local dx, dy = e.x - (x or 0), e.y - (y or 0)
                 local d = dx * dx + dy * dy
@@ -474,13 +518,6 @@ end
 
 
 
-
--- The scan runs a few milliseconds at a time (as in the original), so a big
--- base does not stall the game while it is looked over.
-local sliceUntil = nil
-local function pause()
-    if sliceUntil and getTimestampMs() >= sliceUntil then coroutine.yield() end
-end
 
 local function scanBody(now, place)
     local St, cell = LOS.Storage, getCell()
@@ -650,17 +687,6 @@ local function scanBody(now, place)
             table.insert(out, e)
         end
     end
-    -- Tidy zones: when any zone is marked, only messes in marked rooms are tidied.
-    -- (Filter the messes, not the storage destinations: items still need somewhere to go.)
-    if hasZones() then
-        local before = #out
-        local filtered = {}
-        for _, e in ipairs(out) do
-            if inZone(e.sq) then table.insert(filtered, e) end
-        end
-        if LOS.QTidy.debug then LOS.log("TIDY zones active (%d): messes %d -> %d", (function() local n=0 for _ in pairs(Td.zones) do n=n+1 end return n end)(), before, #filtered) end
-        out = filtered
-    end
     for _, src in ipairs(sources) do
         pause()
         local byDest = {}
@@ -696,6 +722,8 @@ local function scanBody(now, place)
                 -- Better Chores hook (LOSQ_TidyHooks.lua): main storage sorts into marked boxes;
                 -- perishables go to a working fridge or freezer first
                 right = LOS.QTidy.rightFor(src, kind, it)
+                -- already in a priority-room box that takes it: it stays (no second trip)
+                if not right and not src.main and Td.priorityKeeps(kind, it, src.c) then right = true end
             end
             -- Better Chores hook: food in a fridge or freezer without power goes to the shelves
             local deadCold = LOS.QTidy.deadCold(src, it)
@@ -729,13 +757,28 @@ local function scanBody(now, place)
     end
         end
     end
+    -- Tidy zones: when any zone is marked, only messes in marked rooms are tidied,
+    -- floor and container messes alike (after the container loop, so Td.need sees
+    -- the same list). Filter the messes, not the storage destinations: items still
+    -- need somewhere to go.
+    if hasZones() then
+        local before = #out
+        local filtered = {}
+        for _, e in ipairs(out) do
+            if inZone(e.sq) then table.insert(filtered, e) end
+        end
+        if LOS.QTidy.debug then LOS.log("TIDY zones active (%d): messes %d -> %d", (function() local n=0 for _ in pairs(Td.zones) do n=n+1 end return n end)(), before, #filtered) end
+        out = filtered
+    end
     -- Container fullness warnings (metric): notify when a storage type is nearly full.
-    do
+    -- Only the player's own base storage (main or marked boxes), never a group's
+    -- house, unmarked furniture or a truck bed.
+    if not place.owner and not place.list then
         local now = getTimestampMs()
         local warned = 0
         for _, src in ipairs(sources) do
             local c = src.c
-            if c and c.getCapacity and c.getContentsWeight then
+            if c and c.getCapacity and c.getContentsWeight and not src.house and not src.trunk and (src.main or src.mark) then
                 local cap = c:getCapacity() or 0
                 local w = c:getContentsWeight() or 0
                 if cap > 0 then
@@ -963,6 +1006,12 @@ function Td.letGo(npc, br)
             local items = c and c:getItems()
             for i = 0, (items and items:size() or 0) - 1 do items:get(i):getModData().LOS_Tidy = nil end
         end
+        -- extra containers taken from on a hauling route
+        for _, ex in ipairs(br.tidyTookExtras or {}) do
+            local items = ex.c and ex.c:getItems()
+            for i = 0, (items and items:size() or 0) - 1 do items:get(i):getModData().LOS_Tidy = nil end
+        end
+        br.tidyTookExtras = nil
 
         for _, it in ipairs(br.tidyJob and br.tidyJob.picks or {}) do it:getModData().LOS_Tidy = nil end
         if LOS.Steps and LOS.Steps.current(br, "tidy") then LOS.Steps.drop(npc, br, "let go") end
@@ -1249,10 +1298,24 @@ end
 
 
 
+-- Unreachable-spot counts are saved with the world: drop those older than a game
+-- day (they no longer count, see LOSQ_TidyHooks triesOf) and old plain-number ones.
+local TRIES_FORGET_H = 24
+local function pruneTries()
+    if type(unreachedTries) ~= "table" then return end
+    local h = getGameTime():getWorldAgeHours()
+    local old = {}
+    for k, e in pairs(unreachedTries) do
+        if type(e) ~= "table" or h - (e.h or 0) > TRIES_FORGET_H then old[#old + 1] = k end
+    end
+    for _, k in ipairs(old) do unreachedTries[k] = nil end
+end
+
 local pruneAt = 0
 local function prune(now)
     if now < pruneAt then return 0 end
     pruneAt = now + SCAN_MS
+    pruneTries()
     local old, n = {}, 0
     for k, c in pairs(claims) do if now >= c.untilMs then old[#old + 1] = k end end
     for _, k in ipairs(old) do claims[k] = nil end
@@ -1606,7 +1669,8 @@ function Td.step(id, npc, br, rec, role, cur, now, ctx, place)
                 -- Hauling route: also grab nearby container messes that share this approach tile.
                 local extras = {}
                 for _, t in ipairs(lookOver(now, place)) do
-                    if t ~= best and t.kind == "container" and t.c ~= best.c and claimFree(t.key, id, now) then
+                    -- not truck beds: their door handling is only done for the main target
+                    if t ~= best and t.kind == "container" and t.c ~= best.c and not t.trunk and claimFree(t.key, id, now) then
                         local dd = IsoUtils.DistanceTo(best.sq:getX() + 0.5, best.sq:getY() + 0.5,
                             t.sq:getX() + 0.5, t.sq:getY() + 0.5)
                         if dd <= 5 then
@@ -1693,6 +1757,7 @@ local function initTidyModData()
     else
         md.unreachedTries = unreachedTries
     end
+    pcall(pruneTries)
     if type(md.zones) == "table" then
         Td.zones = md.zones
         local nz = 0

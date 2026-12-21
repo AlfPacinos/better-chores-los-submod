@@ -55,8 +55,9 @@ end
 local backup = L.backupMelee
 L.backupMelee = function(npc, toSwing, except)
     skippingTools = true
-    local best = backup(npc, toSwing, except)
+    local ok, best = pcall(backup, npc, toSwing, except)
     skippingTools = false
+    if not ok then error(best, 0) end
     return best or backup(npc, toSwing, except)
 end
 

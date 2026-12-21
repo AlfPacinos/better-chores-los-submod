@@ -10,6 +10,18 @@ local function itemArgs(item, wantOn)
     local c = item:getContainer()
     local parent = c and c.getParent and c:getParent()
     local sq = nil
+    -- In a bag: climb to the container that holds the bag (a box, a vehicle
+    -- part or the floor), so the server looks in the right place.
+    local depth = 0
+    while c and not parent and depth < 4 do
+        local bag = c.getContainingItem and c:getContainingItem()
+        if not bag then break end
+        local wi = bag.getWorldItem and bag:getWorldItem()
+        if wi and wi.getSquare then sq = wi:getSquare(); break end
+        c = bag:getContainer()
+        parent = c and c.getParent and c:getParent()
+        depth = depth + 1
+    end
     if parent then
         if parent.getSquare then sq = parent:getSquare() end
         if not sq and parent.getCurrentSquare then sq = parent:getCurrentSquare() end

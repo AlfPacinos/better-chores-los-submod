@@ -109,7 +109,12 @@ local function checkChop()
         return
     end
     local npc = LOS.Bodies and LOS.Bodies.byId[c.id]
-    if not npc or npc:isDead() then return end
+    if not npc or npc:isDead() then
+        f.matChop = nil   -- the chopper is gone or dead: the log target applies again
+        M.version = M.version + 1
+        LOS.log("MATASK npc=%d stops chopping: %s", c.id, npc and "dead" or "not around")
+        return
+    end
     local late = hours() - (c.startH or 0) > CHOP_MAX_HOURS
     if not late then
         if (c.felled or 0) < CHOP_TREES then return end

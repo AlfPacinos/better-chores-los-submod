@@ -35,10 +35,20 @@ if L and L.backupMelee and not L.LOSQ_noSledge then
             if isSledge(it) then return -1 end
             return meleeRank(n, it, ...)
         end
+        -- the set-aside weapon is returned before ranking: a set-aside
+        -- sledgehammer counts as none, so the ranking picks another weapon
+        local setAside = L.setAside
+        if setAside then
+            L.setAside = function(n, ...)
+                local aside = setAside(n, ...)
+                if isSledge(aside) then return nil end
+                return aside
+            end
+        end
         local ok, it = pcall(backupMelee, npc, toSwing, except, ...)
         L.meleeRank = meleeRank
+        L.setAside = setAside
         if not ok then error(it, 0) end
-        -- the set-aside weapon is returned before ranking
         if isSledge(it) then return nil end
         return it
     end

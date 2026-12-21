@@ -6,6 +6,7 @@ require "LastOnesStanding/LOS_Core"
 require "LastOnesStanding/LOS_Morale"
 require "LastOnesStanding/LOS_Storage"
 require "LastOnesStanding/LOS_Clean"
+require "LastOnesStanding/LOSQ_BaseIndex"
 
 local LOS = LastOnesStanding
 local M = LOS.Morale
@@ -25,15 +26,13 @@ end
 local St = LOS.Storage
 
 local powerCache = { at = 0, v = false }
-local function squareHasGenerator(sq)
-    if not sq then return false end
-    local objs = sq:getObjects()
-    for i = 0, (objs and objs:size() or 0) - 1 do
-        local o = objs:get(i)
-        if o and instanceof and instanceof(o, "IsoGenerator") and o.isActivated and o:isActivated() then
-            return true
-        end
-    end
+
+-- A running generator powers the squares around it, so instead of walking every
+-- tile of the base, look only at the base's containers (kept by the shared
+-- base index, which is built a little per frame) and ask whether they have power.
+local function containerPowered(e)
+    if e.sq and e.sq.haveElectricity and e.sq:haveElectricity() then return true end
+    if e.c and e.c.isPowered and e.c:isPowered() then return true end
     return false
 end
 
@@ -44,22 +43,11 @@ local function baseHasPower()
     local world = getWorld()
     if world and world.isHydroPowerOn and world:isHydroPowerOn() then result = true end
     if not result then
-        local b = St and St.base and St.base()
-        if b and b.parts then
-            for _, part in ipairs(b.parts) do
-                for x = part.x1 or 0, part.x2 or 0 do
-                    for y = part.y1 or 0, part.y2 or 0 do
-                        for z = -1, 2 do
-                            if squareHasGenerator(getCell() and getCell():getGridSquare(x, y, z)) then
-                                result = true
-                                break
-                            end
-                        end
-                        if result then break end
-                    end
-                    if result then break end
-                end
-                if result then break end
+        local snap = LOS.QBaseIndex and LOS.QBaseIndex.get and LOS.QBaseIndex.get()
+        for _, e in ipairs((snap and snap.containers) or {}) do
+            if containerPowered(e) then
+                result = true
+                break
             end
         end
     end

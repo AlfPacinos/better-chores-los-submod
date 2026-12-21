@@ -28,11 +28,22 @@ local TAP_REACH = 25     -- tiles
 local TAP_MS = 30000     -- how long "is there a tap near" is remembered
 
 -- The nearest working tap (clean water indoors, like a sink) within radius tiles, or nil.
+-- Only on the survivor's floor, and not a tap the water chore found it can't reach
+-- (br.waterNoReach, "x,y,z" -> until ms, as LOS_Water keeps it).
 function T.nearTap(npc, radius)
     local best, bestD = nil, nil
-    LOS.eachNear(math.floor(npc:getX()), math.floor(npc:getY()), math.floor(npc:getZ()), radius, function(sq, d)
+    local z = math.floor(npc:getZ())
+    local id = LOS.idOf(npc)
+    local br = id and LOS.Brain and LOS.Brain.state and LOS.Brain.state[id]
+    local skip = br and br.waterNoReach
+    local nowMs = getTimestampMs()
+    LOS.eachNear(math.floor(npc:getX()), math.floor(npc:getY()), z, radius, function(sq, d)
         if bestD and d >= bestD then return false end
-        if sq:getRoom() == nil then return false end
+        if sq:getZ() ~= z or sq:getRoom() == nil then return false end
+        if skip then
+            local u = skip[sq:getX() .. "," .. sq:getY() .. "," .. sq:getZ()]
+            if type(u) == "number" and nowMs < u then return false end
+        end
         local objs = sq:getObjects()
         for i = 0, (objs and objs:size() or 0) - 1 do
             local o = objs:get(i)
@@ -95,17 +106,43 @@ W.step = function(id, npc, br, ...)
     return r
 end
 
+-- Whether the water step will take this survivor to the tap now: not very
+-- thirsty (then the bottle is drunk), calm (the original's water behaviour only
+-- runs calm), and not waiting after a failed water check.
+local function tapWait(npc)
+    if npc:getStats():get(CharacterStat.THIRST) >= (W.VERY_THIRSTY or 0.25) then return false end
+    if not tapFirst(npc) then return false end
+    local Br = LOS.Brain
+    local id = LOS.idOf(npc)
+    local br = id and Br and Br.state and Br.state[id]
+    if br then
+        local now = getTimestampMs()
+        if Br.calm and not Br.calm(br, now) then return false end
+        if now < (br.waterWaitUntil or 0) then return false end
+    end
+    return true
+end
+
 -- Drinking a carried bottle on the spot: not while a working tap is within reach.
+-- Only the drink is held back: a hungry survivor still gets its meal.
 local nextJob = N.nextJob
 N.nextJob = function(npc, ...)
     local a, why = nextJob(npc, ...)
-    if a and a.Type == "ISDrinkFluidAction" and tapFirst(npc) then
+    if a and a.Type == "ISDrinkFluidAction" and tapWait(npc) then
         local now = getTimestampMs()
         if now >= (said[npc] or 0) then
             said[npc] = now + 60000
             LOS.log("QOL WATER npc=%s thirsty: keeps its bottle, drinks from the tap within reach first", tostring(LOS.idOf(npc)))
         end
-        return nil
+        local st = npc:getStats()
+        if st:get(CharacterStat.HUNGER) <= 0.25 then return nil end
+        -- ask again with the thirst left out, so the meal comes through
+        local thirst = st:get(CharacterStat.THIRST)
+        st:set(CharacterStat.THIRST, 0)
+        local ok, b, bwhy = pcall(nextJob, npc, ...)
+        st:set(CharacterStat.THIRST, thirst)
+        if not ok then error(b, 0) end
+        return b, bwhy
     end
     return a, why
 end

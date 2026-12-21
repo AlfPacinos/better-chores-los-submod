@@ -74,6 +74,32 @@ local function searchSquare(sq, itemID, seen)
     return nil
 end
 
+-- Search the containers of every vehicle on or near a square (trunks, seats,
+-- glove boxes): a vehicle's parts are not objects on the square.
+local function searchVehiclesNear(x, y, z, itemID, seen)
+    local cell = getCell()
+    if not (cell and x and y) then return nil end
+    local done = {}
+    for dx = -3, 3 do
+        for dy = -3, 3 do
+            local sq = cell:getGridSquare(x + dx, y + dy, z or 0)
+            local v = sq and sq.getVehicleContainer and sq:getVehicleContainer()
+            if v and not done[v] and v.getPartCount then
+                done[v] = true
+                for pi = 0, v:getPartCount() - 1 do
+                    local part = v:getPartByIndex(pi)
+                    local c = part and part:getItemContainer()
+                    if c then
+                        local found = searchContainer(c, itemID, seen)
+                        if found then return found end
+                    end
+                end
+            end
+        end
+    end
+    return nil
+end
+
 local function findItem(player, args, itemID)
     local item = nil
 
@@ -107,6 +133,14 @@ local function findItem(player, args, itemID)
     if not item and player and player.getCurrentSquare then
         local sq = player:getCurrentSquare()
         if sq then item = searchSquare(sq, itemID, {}) end
+    end
+
+    -- 3b. Vehicles at the sent square, then near the player.
+    if not item and args.x ~= nil then
+        item = searchVehiclesNear(args.x, args.y, args.z, itemID, {})
+    end
+    if not item and player and player.getX then
+        item = searchVehiclesNear(math.floor(player:getX()), math.floor(player:getY()), math.floor(player:getZ()), itemID, {})
     end
 
     -- 4. Last resort: scan all online players' inventories (MP timing).

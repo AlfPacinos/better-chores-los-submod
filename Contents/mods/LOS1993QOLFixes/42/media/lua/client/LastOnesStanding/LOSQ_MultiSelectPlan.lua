@@ -758,6 +758,8 @@ local function scanRooms(win)
         return la < lb
     end)
     win.qolRoomList, win.qolRoomByKey, win.qolRoomTiles, win.qolRoomAtTile = list, byKey, tiles, tkey
+    win.qolRoomShapes = {}
+    win.qolMainAt = nil
     if win.qolRoomSel and not byKey[win.qolRoomSel] then win.qolRoomSel = nil end
     if f and f.conts then
         local bw2, x0b, y0b = f.bw, f.x0, f.y0
@@ -783,6 +785,7 @@ function W:createChildren()
     self.qolRoomList = {}
     self.qolRoomByKey = {}
     self.qolRoomTiles = {}
+    self.qolRoomShapes = {}
     self.qolRoomAtTile = {}
     self.qolRoomVersion = nil
     local player = getSpecificPlayer(0)
@@ -976,28 +979,100 @@ function W:onMouseDown(x, y)
         end
         local before = snapshotMarks()
         local result = originalMouseDown(self, x, y)
+        self.qolMainAt = nil
         if not sameMarks(before, snapshotMarks()) then recordUndo(before) end
         return result
     end
     return originalMouseDown(self, x, y)
 end
 
-local function drawRoomShape(win, f, key, fillColor, fillA, borderColor)
+-- A room's outline and fill as runs of tiles, worked out once per room (the
+-- cache is dropped by scanRooms) and kept in tile units, so zoom and pan only
+-- change where they are drawn: one rect per run instead of up to five per tile.
+local function roomShape(win, f, key)
     local tiles = win.qolRoomTiles and win.qolRoomTiles[key]
-    if not tiles then return end
-    local t, ox, oy, bw = f.tile, f.ox, f.oy, f.bw
-    local bt = math.max(1, math.min(2, math.floor(t / 4)))
-    for idx in pairs(tiles) do
-        local tx = idx % bw
-        local ty = math.floor(idx / bw)
-        local x, y = ox + tx * t, oy + ty * t
-        if fillA and fillA > 0 then
-            win:drawRect(x + 1, y + 1, math.max(1, t - 2), math.max(1, t - 2), fillA, fillColor[1], fillColor[2], fillColor[3])
+    if not tiles then return nil end
+    win.qolRoomShapes = win.qolRoomShapes or {}
+    local shape = win.qolRoomShapes[key]
+    if shape then return shape end
+    local bw = f.bw
+    local idxs = {}
+    for idx in pairs(tiles) do idxs[#idxs + 1] = idx end
+    table.sort(idxs)
+    shape = { fill = {}, top = {}, bottom = {}, left = {}, right = {} }
+    -- horizontal runs: the fill, and the top and bottom edges
+    local function addRow(list, test)
+        local run = nil
+        for _, idx in ipairs(idxs) do
+            local tx, ty = idx % bw, math.floor(idx / bw)
+            if test(idx, tx) then
+                if run and run.ty == ty and run.tx + run.n == tx then
+                    run.n = run.n + 1
+                else
+                    run = { tx = tx, ty = ty, n = 1 }
+                    list[#list + 1] = run
+                end
+            else
+                run = nil
+            end
         end
-        if not tiles[idx - bw] then win:drawRect(x, y, t, bt, 1, borderColor[1], borderColor[2], borderColor[3]) end
-        if not tiles[idx + bw] then win:drawRect(x, y + t - bt, t, bt, 1, borderColor[1], borderColor[2], borderColor[3]) end
-        if tx > 0 and not tiles[idx - 1] then win:drawRect(x, y, bt, t, 1, borderColor[1], borderColor[2], borderColor[3]) end
-        if tx < bw - 1 and not tiles[idx + 1] then win:drawRect(x + t - bt, y, bt, t, 1, borderColor[1], borderColor[2], borderColor[3]) end
+    end
+    addRow(shape.fill, function() return true end)
+    addRow(shape.top, function(idx) return not tiles[idx - bw] end)
+    addRow(shape.bottom, function(idx) return not tiles[idx + bw] end)
+    -- vertical runs: the left and right edges
+    local cols = {}
+    for i, idx in ipairs(idxs) do cols[i] = idx end
+    table.sort(cols, function(a, b2)
+        local ca, cb = a % bw, b2 % bw
+        if ca ~= cb then return ca < cb end
+        return a < b2
+    end)
+    local function addCol(list, test)
+        local run = nil
+        for _, idx in ipairs(cols) do
+            local tx, ty = idx % bw, math.floor(idx / bw)
+            if test(idx, tx) then
+                if run and run.tx == tx and run.ty + run.n == ty then
+                    run.n = run.n + 1
+                else
+                    run = { tx = tx, ty = ty, n = 1 }
+                    list[#list + 1] = run
+                end
+            else
+                run = nil
+            end
+        end
+    end
+    addCol(shape.left, function(idx, tx) return tx == 0 or not tiles[idx - 1] end)
+    addCol(shape.right, function(idx, tx) return tx == bw - 1 or not tiles[idx + 1] end)
+    win.qolRoomShapes[key] = shape
+    return shape
+end
+
+local function drawRoomShape(win, f, key, fillColor, fillA, borderColor)
+    local shape = roomShape(win, f, key)
+    if not shape then return end
+    local t, ox, oy = f.tile, f.ox, f.oy
+    local bt = math.max(1, math.min(2, math.floor(t / 4)))
+    local r, g, b = borderColor[1], borderColor[2], borderColor[3]
+    if fillA and fillA > 0 then
+        for _, run in ipairs(shape.fill) do
+            win:drawRect(ox + run.tx * t + 1, oy + run.ty * t + 1, math.max(1, run.n * t - 2), math.max(1, t - 2),
+                fillA, fillColor[1], fillColor[2], fillColor[3])
+        end
+    end
+    for _, run in ipairs(shape.top) do
+        win:drawRect(ox + run.tx * t, oy + run.ty * t, run.n * t, bt, 1, r, g, b)
+    end
+    for _, run in ipairs(shape.bottom) do
+        win:drawRect(ox + run.tx * t, oy + run.ty * t + t - bt, run.n * t, bt, 1, r, g, b)
+    end
+    for _, run in ipairs(shape.left) do
+        win:drawRect(ox + run.tx * t, oy + run.ty * t, bt, run.n * t, 1, r, g, b)
+    end
+    for _, run in ipairs(shape.right) do
+        win:drawRect(ox + run.tx * t + t - bt, oy + run.ty * t, bt, run.n * t, 1, r, g, b)
     end
 end
 
@@ -1119,18 +1194,30 @@ function W:draw()
         local t, ox, oy = f.tile, f.ox, f.oy
         local inset = math.max(1, math.floor(t * 0.15))
         local s = math.max(3, t - inset * 2)
-        for _, e in ipairs(f.conts) do
-            local isMain = St.mainOf(e.obj, e.index or 0)
-            if not isMain and e.obj and e.obj.getModData then
-                local md = e.obj:getModData()
-                if md and md.LOS_GroupStorage then isMain = true end
+        -- which containers are main storage: worked out again only when the list
+        -- changes, after a click, or every half second, not for each frame
+        local now = getTimestampMs()
+        if self.qolMainFor ~= f.conts or not self.qolMainAt or now - self.qolMainAt > 500 then
+            local mains = {}
+            for _, e in ipairs(f.conts) do
+                local isMain = St.mainOf(e.obj, e.index or 0)
+                if not isMain and e.obj and e.obj.getModData then
+                    local md = e.obj:getModData()
+                    if md and md.LOS_GroupStorage then isMain = true end
+                end
+                if isMain then mains[#mains + 1] = e end
             end
-            if isMain then
-                local x = ox + (e.x - f.x0) * t + inset
-                local y = oy + (e.y - f.y0) * t + inset
-                self:mainBox(x, y, s)
-            end
+            self.qolMains, self.qolMainFor, self.qolMainAt = mains, f.conts, now
         end
+        -- inside the plan area only, so a main storage scrolled out of view does
+        -- not draw over the header, the zoom buttons or the panel
+        self:setStencilRect(L.planX + 1, L.planY + PLAN_HEADER_H, L.planW - 2, L.planH - PLAN_HEADER_H - 1)
+        for _, e in ipairs(self.qolMains) do
+            local x = ox + (e.x - f.x0) * t + inset
+            local y = oy + (e.y - f.y0) * t + inset
+            self:mainBox(x, y, s)
+        end
+        self:clearStencilRect()
     end
     drawStatus(self)
     if self.mode == "storage" and f.conts and #f.conts == 0 and (self.qolFilter or self.qolSearchActive) then

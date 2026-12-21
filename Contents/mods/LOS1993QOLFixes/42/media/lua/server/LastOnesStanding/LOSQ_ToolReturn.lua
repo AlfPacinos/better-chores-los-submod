@@ -80,7 +80,7 @@ end
 local function sendToolsBack(id, npc, br, role, cur, now, ctx)
     if cur or busy(br) then return false end
     if LOS.Steps and LOS.Steps.current(br) then return false end
-    if now < (br.toolReturnAt or 0) then return false end
+    if now < (br.toolReturnAt or 0) or now < (br.storeRetryAt or 0) then return false end
     br.toolReturnAt = now + SCAN_MS
     local tools = fetchedTools(npc)
     if #tools == 0 then return false end
@@ -105,21 +105,38 @@ local function sendToolsBack(id, npc, br, role, cur, now, ctx)
 
     local had = {}
     for _, it in ipairs(take) do
-        had[it] = it:getModData().LOS_Haul
+        had[it] = it:getModData().LOS_Haul or false
         it:getModData().LOS_Haul = true
     end
     if not Obj.startStore(id, npc, br, role, now, ctx, "putting tools back") then
-        for _, it in ipairs(take) do it:getModData().LOS_Haul = had[it] end
+        for _, it in ipairs(take) do it:getModData().LOS_Haul = had[it] or nil end
         br.toolReturnAt = now + RETRY_MS
         return false
     end
+    br.qolToolTrip = { job = br.storeJob, had = had }
     br.putBack = true
     LOS.log("QOL TOOLS npc=%d takes %d tool(s) back to the storage", id, #take)
     return Obj.storeStep(id, npc, br, role, now, ctx)
 end
 
+-- Once the tool trip is over (stored, or given up on the way), tools still in
+-- the pack get their old haul flag back so they are not hauled forever.
+local function endTrip(npc, br)
+    local trip = br.qolToolTrip
+    if not trip or (br.storeJob and br.storeJob == trip.job) then return end
+    br.qolToolTrip = nil
+    local inv = npc:getInventory()
+    for it, was in pairs(trip.had) do
+        if inv:containsRecursive(it) then it:getModData().LOS_Haul = was or nil end
+    end
+end
+
 local original = Td.putBack
 Td.putBack = function(id, npc, br, rec, role, cur, now, ctx)
+    if br and npc then
+        local ok, err = pcall(endTrip, npc, br)
+        if not ok then print("[LOSQ] tool return error: " .. tostring(err)) end
+    end
     if original(id, npc, br, rec, role, cur, now, ctx) then return true end
     if not br then return false end
     -- A trip started here (or left with no putBack flag): step it.

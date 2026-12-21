@@ -254,10 +254,50 @@ end
 
 -- Cooking ----------------------------------------------------------------------
 
+-- Whether a can (or what it opens into) is something the cook cooks with: the
+-- cook's own raw() test in LOS_Cook, on an item of that type. Cached per type.
+local cookCache = {}
+local function cookable(script)
+    if not (script and script.getFullName) then return false end
+    local ft = script:getFullName()
+    if cookCache[ft] ~= nil then return cookCache[ft] end
+    local good = false
+    pcall(function()
+        local list = { script }
+        local A = LOS.Ammo
+        if A and A.recipesOpening and A.recipeMakes then
+            for _, r in ipairs(A.recipesOpening(script)) do
+                for _, o in ipairs(A.recipeMakes(r, script) or {}) do list[#list + 1] = o.item end
+            end
+        end
+        for _, s in ipairs(list) do
+            local it = s and s.getFullName and instanceItem(s:getFullName()) or nil
+            if it and instanceof(it, "Food") and it:isCookable() and not it:isCooked() and not it:isBurnt() then
+                good = true
+                break
+            end
+        end
+    end)
+    cookCache[ft] = good
+    return good
+end
+
+-- A box of cans the cook opens: one of its cans is cooking material.
+local function forCook(it, all, npc)
+    local info = C.info(it)
+    if not (info and C.meal(it, all, npc)) then return nil end
+    for _, o in ipairs(info.outputs) do
+        if o.food and cookable(o.script) then return info end
+    end
+    return nil
+end
+
 local function boxesHere(npc, br, now)
     local all = N.allOn(npc)
-    local e, info = C.boxIn(npc, all, "food")
-    if e then return { carried = true, item = e.item, info = info, sq = npc:getSquare() } end
+    for _, e in ipairs(all) do
+        local info = forCook(e.item, all, npc)
+        if info then return { carried = true, item = e.item, info = info, sq = npc:getSquare() } end
+    end
     local seen, list = {}, {}
     local function add(obj, c, sq)
         if obj and c and sq and not seen[c] and not St.cooksIn(c) and not (br and LOS.Steps.resting(br, sq, now)) then
@@ -283,8 +323,8 @@ local function boxesHere(npc, br, now)
         local items = e2.c:getItems()
         for i = 0, items:size() - 1 do
             local it = items:get(i)
-            local info = C.info(it)
-            if info and C.meal(it, all, npc) then
+            local info = forCook(it, all, npc)
+            if info then
                 return { item = it, info = info, obj = e2.obj, c = e2.c, sq = e2.sq }
             end
         end
@@ -294,7 +334,8 @@ end
 
 local function openPlan(info, all, npc)
     for _, o in ipairs(info.outputs) do
-        local r, tools = C.opener(o.script, all)
+        local r, tools = nil, nil
+        if cookable(o.script) then r, tools = C.opener(o.script, all) end
         if r then
             local surface = nil
             if r:isAnySurfaceCraft() then
@@ -317,10 +358,17 @@ local function startBoxJob(c)
     if br.cookSaid ~= NOTHING then return false end
     if now < (br.cookCansTryAt or 0) then return false end
     local box = boxesHere(npc, br, now)
-    if not box then return false end
+    if not box then
+        -- a full base scan: not again every tick
+        br.cookCansTryAt = now + 60000
+        return false
+    end
     local all = N.allOn(npc)
     local plan = openPlan(box.info, all, npc)
-    if not plan then return false end
+    if not plan then
+        br.cookCansTryAt = now + 60000
+        return false
+    end
     local steps = {}
     if not box.carried then
         steps[#steps + 1] = {

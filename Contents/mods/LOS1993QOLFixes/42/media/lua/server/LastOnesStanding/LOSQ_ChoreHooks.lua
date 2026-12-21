@@ -113,17 +113,26 @@ Pk.step = function(id, npc, br, rec, role, cur, now, ctx)
         return wait(br, "plankIdleUntil", "plankSaid", npc, now, "We've got enough planks for now.", "PLANKS", id)
     end
     -- out of logs: the original only says so and waits; ask the player instead
+    -- (plankSaid is cleared first so the original says the line again, and the
+    -- hook below sees that this very call found no logs)
     local idleBefore = br.plankIdleUntil
+    local saidBefore = br.plankSaid
+    if saidBefore == NO_LOGS then br.plankSaid = nil end
+    local noLogs = false
     local say = LOS.say
     LOS.say = function(chr, line, ...)
-        if chr == npc and line == NO_LOGS then return end
+        if chr == npc and line == NO_LOGS then
+            noLogs = true
+            return
+        end
         return say(chr, line, ...)
     end
     local ok, r = pcall(inChore, { chore = "planks", needs = PLANK_NEEDS, base = "planks" }, plankStep,
         id, npc, br, rec, role, cur, now, ctx)
     LOS.say = say
+    if not noLogs and saidBefore == NO_LOGS and br.plankSaid == nil and not br.plankJob then br.plankSaid = saidBefore end
     if not ok then error(r, 0) end
-    if br.plankSaid == NO_LOGS and br.plankIdleUntil ~= idleBefore then
+    if noLogs and br.plankSaid == NO_LOGS and br.plankIdleUntil ~= idleBefore then
         M.ask(id, npc, "log", "logs", "planks", PLANK_NEEDS)
     end
     return r

@@ -68,6 +68,9 @@ if S and S.findNew and not M.rangeFindNew then
     end
 end
 
+-- the order fields put back when the next building is too far (nil ones too)
+local KEEP_KEYS = { "x", "y", "z", "place", "walkIn", "ox", "oy" }
+
 if S and S.elsewhere and not M.rangeElsewhere then
     M.rangeElsewhere = true
     local original = S.elsewhere
@@ -80,7 +83,7 @@ if S and S.elsewhere and not M.rangeElsewhere then
             local d = fromHome(o.x, o.y)
             if d > M.SCAVENGE_RANGE then
                 -- too far from the base: put the order back as it was and say it's out of reach
-                for k, v in pairs(keep) do o[k] = v end
+                for _, k in ipairs(KEEP_KEYS) do o[k] = keep[k] end
                 noteFar(d)
                 LOS.log("MATASK npc=%d: the next building is %.0f tiles from the base, past %d: not without leave", id, d,
                     M.SCAVENGE_RANGE)
